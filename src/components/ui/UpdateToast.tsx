@@ -5,8 +5,10 @@ import {
   installUpdate,
   getAvailableUpdate,
 } from "@/services/updateManager";
+import { useT } from "@/i18n";
 
 export function UpdateToast() {
+  const t = useT();
   const [version, setVersion] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const toastRef = useRef<HTMLDivElement>(null);
@@ -48,7 +50,7 @@ export function UpdateToast() {
       >
         <div className="px-4 py-3 space-y-2">
           <p className="text-sm font-medium text-text-primary">
-            Velo v{version} is available
+            {t("Velo v{version} is available", { version: version ?? "" })}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -56,14 +58,14 @@ export function UpdateToast() {
               disabled={installing}
               className="text-xs text-text-secondary hover:text-text-primary transition-colors disabled:opacity-50"
             >
-              Later
+              {t("Later")}
             </button>
             <button
               onClick={handleInstall}
               disabled={installing}
               className="text-xs font-medium text-accent hover:text-accent-hover transition-colors disabled:opacity-50"
             >
-              {installing ? "Updating..." : "Update Now"}
+              {installing ? t("Updating...") : t("Update Now")}
             </button>
           </div>
         </div>

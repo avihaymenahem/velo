@@ -9,6 +9,7 @@ import {
   type TransformType,
 } from "@/services/ai/aiService";
 import { useComposerStore } from "@/stores/composerStore";
+import { useT } from "@/i18n";
 
 interface AiAssistPanelProps {
   editor: Editor | null;
@@ -17,6 +18,7 @@ interface AiAssistPanelProps {
 }
 
 export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistPanelProps) {
+  const t = useT();
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +48,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
       applyToEditor(result);
       setPrompt("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "AI generation failed");
+      setError(err instanceof Error ? err.message : t("AI generation failed"));
     } finally {
       setLoading(false);
     }
@@ -61,7 +63,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
       applyToEditor(result);
       setPrompt("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "AI generation failed");
+      setError(err instanceof Error ? err.message : t("AI generation failed"));
     } finally {
       setLoading(false);
     }
@@ -77,7 +79,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
       const result = await transformText(html, type);
       applyToEditor(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "AI transform failed");
+      setError(err instanceof Error ? err.message : t("AI transform failed"));
     } finally {
       setLoading(false);
     }
@@ -87,7 +89,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
     <div className="px-3 py-2 border-b border-border-secondary bg-accent/5">
       <div className="flex items-center gap-2 mb-2">
         <Sparkles size={12} className="text-accent" />
-        <span className="text-xs font-medium text-accent">AI Assist</span>
+        <span className="text-xs font-medium text-accent">{t("AI Assist")}</span>
       </div>
 
       {/* Prompt input */}
@@ -103,7 +105,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
               else handleCompose();
             }
           }}
-          placeholder={isReplyMode ? "Instructions for reply (optional)..." : "Describe what to write..."}
+          placeholder={isReplyMode ? t("Instructions for reply (optional)...") : t("Describe what to write...")}
           className="flex-1 px-2 py-1 text-xs bg-bg-tertiary border border-border-primary rounded outline-none focus:border-accent text-text-primary placeholder:text-text-tertiary"
           disabled={loading}
         />
@@ -113,7 +115,7 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
             disabled={loading || !threadMessages?.length}
             className="px-2 py-1 text-xs bg-accent text-white rounded hover:bg-accent-hover transition-colors disabled:opacity-50 flex items-center gap-1"
           >
-            {loading ? "..." : "Generate Reply"}
+            {loading ? "..." : t("Generate Reply")}
           </button>
         ) : (
           <button
@@ -121,14 +123,14 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages }: AiAssistP
             disabled={loading || !prompt.trim()}
             className="px-2 py-1 text-xs bg-accent text-white rounded hover:bg-accent-hover transition-colors disabled:opacity-50 flex items-center gap-1"
           >
-            {loading ? "..." : "Generate"}
+            {loading ? "..." : t("Generate")}
           </button>
         )}
       </div>
 
       {/* Quick actions */}
       <div className="flex items-center gap-1.5">
-        <span className="text-xs text-text-tertiary mr-1">Transform:</span>
+        <span className="text-xs text-text-tertiary mr-1">{t("Transform:")}</span>
         <QuickAction
           icon={<Wand2 size={11} />}
           label="Improve"
@@ -167,6 +169,7 @@ function QuickAction({
   onClick: () => void;
   disabled: boolean;
 }) {
+  const t = useT();
   return (
     <button
       onClick={onClick}
@@ -174,7 +177,7 @@ function QuickAction({
       className="flex items-center gap-1 px-2 py-0.5 text-xs text-text-secondary hover:text-text-primary bg-bg-tertiary hover:bg-bg-hover rounded border border-border-primary transition-colors disabled:opacity-50"
     >
       {icon}
-      {label}
+      {t(label)}
     </button>
   );
 }

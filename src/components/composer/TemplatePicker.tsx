@@ -4,12 +4,14 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import type { Editor } from "@tiptap/react";
+import { useT } from "@/i18n";
 
 interface TemplatePickerProps {
   editor: Editor | null;
 }
 
 export function TemplatePicker({ editor }: TemplatePickerProps) {
+  const t = useT();
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const { mode, subject, setSubject } = useComposerStore();
   const [templates, setTemplates] = useState<DbTemplate[]>([]);
@@ -55,7 +57,7 @@ export function TemplatePicker({ editor }: TemplatePickerProps) {
         className="flex items-center gap-1 text-xs text-text-tertiary hover:text-text-secondary transition-colors"
       >
         <FileText size={12} />
-        Templates
+        {t("Templates")}
         <ChevronDown size={10} />
       </button>
 

@@ -1,3 +1,5 @@
+import { t } from "@/i18n";
+
 export type ErrorType = "network" | "auth" | "quota" | "server" | "permanent";
 
 export interface ClassifiedError {
@@ -88,19 +90,19 @@ export function formatSyncError(rawError: string): string {
   const lower = rawError.toLowerCase();
 
   if (AUTH_PATTERNS.some((p) => lower.includes(p))) {
-    return "Authentication failed \u2014 check your password";
+    return t("Authentication failed — check your password");
   }
   if (lower.includes("timed out") || lower.includes("timeout")) {
-    return "Connection timed out \u2014 check your internet or server settings";
+    return t("Connection timed out — check your internet or server settings");
   }
   if (lower.includes("tls") || lower.includes("ssl") || lower.includes("certificate")) {
-    return "Secure connection failed \u2014 check security settings";
+    return t("Secure connection failed — check security settings");
   }
   if (lower.includes("econnrefused") || lower.includes("connection refused")) {
-    return "Could not reach mail server \u2014 check address and port";
+    return t("Could not reach mail server — check address and port");
   }
   if (lower.includes("dns") || lower.includes("enotfound") || lower.includes("server not found")) {
-    return "Server not found \u2014 check hostname";
+    return t("Server not found — check hostname");
   }
 
   // Fallback: truncate long technical errors

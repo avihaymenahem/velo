@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { t } from "@/i18n";
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -73,7 +74,7 @@ export async function startOAuthFlow(
 ): Promise<{ tokens: TokenResponse; userInfo: UserInfo }> {
   if (!clientSecret) {
     throw new Error(
-      "Client Secret is not configured. Go to Settings → Google API to add it.",
+      t("Client Secret is not configured. Go to Settings → Google API to add it."),
     );
   }
 
@@ -116,7 +117,7 @@ export async function startOAuthFlow(
 
   // Validate state parameter (CSRF protection)
   if (result.state !== oauthState) {
-    throw new Error("OAuth state mismatch — possible CSRF attack. Please try again.");
+    throw new Error(t("OAuth state mismatch — possible CSRF attack. Please try again."));
   }
 
   // Exchange auth code for tokens
@@ -158,7 +159,7 @@ async function exchangeCodeForTokens(
 
   if (!response.ok) {
     const error = await response.text();
-    throw new Error(`Token exchange failed: ${error}`);
+    throw new Error(t("Token exchange failed: {error}", { error }));
   }
 
   return response.json();
@@ -202,7 +203,7 @@ async function fetchUserInfo(accessToken: string): Promise<UserInfo> {
   );
 
   if (!response.ok) {
-    throw new Error("Failed to fetch user info");
+    throw new Error(t("Failed to fetch user info"));
   }
 
   return response.json();

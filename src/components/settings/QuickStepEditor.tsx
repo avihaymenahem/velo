@@ -16,26 +16,28 @@ import {
 } from "@/services/quickSteps/types";
 import { ALL_CATEGORIES } from "@/services/db/threadCategories";
 import { seedDefaultQuickSteps } from "@/services/quickSteps/defaults";
+import { useT, type TFunction } from "@/i18n";
 
-function describeActions(actionsJson: string): string {
+function describeActions(actionsJson: string, t: TFunction): string {
   try {
     const actions = JSON.parse(actionsJson) as QuickStepAction[];
     return actions
       .map((a) => {
         const meta = ACTION_TYPE_METADATA.find((m) => m.type === a.type);
-        let label = meta?.label ?? a.type;
+        let label = t(meta?.label ?? a.type);
         if (a.params?.labelId) label += ` (${a.params.labelId})`;
         if (a.params?.category) label += ` (${a.params.category})`;
         return label;
       })
       .join(" -> ");
   } catch {
-    return "Invalid actions";
+    return t("Invalid actions");
   }
 }
 
 export function QuickStepEditor() {
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const t = useT();
   const [quickSteps, setQuickSteps] = useState<DbQuickStep[]>([]);
   const [labels, setLabels] = useState<DbLabel[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -180,12 +182,12 @@ export function QuickStepEditor() {
                 )}
                 {qs.is_enabled !== 1 && (
                   <span className="text-[0.625rem] bg-bg-tertiary text-text-tertiary px-1.5 py-0.5 rounded">
-                    Disabled
+                    {t("Disabled")}
                   </span>
                 )}
               </div>
               <div className="text-xs text-text-tertiary truncate">
-                {describeActions(qs.actions_json)}
+                {describeActions(qs.actions_json, t)}
               </div>
             </div>
           </div>
@@ -195,7 +197,7 @@ export function QuickStepEditor() {
               className={`w-8 h-4 rounded-full transition-colors relative ${
                 qs.is_enabled === 1 ? "bg-accent" : "bg-bg-tertiary"
               }`}
-              title={qs.is_enabled === 1 ? "Disable" : "Enable"}
+              title={qs.is_enabled === 1 ? t("Disable") : t("Enable")}
             >
               <span
                 className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-transform shadow ${
@@ -225,42 +227,42 @@ export function QuickStepEditor() {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Quick step name"
+            placeholder={t("Quick step name")}
             className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
           />
           <input
             type="text"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Description (optional)"
+            placeholder={t("Description (optional)")}
             className="w-full px-3 py-1 bg-bg-tertiary border border-border-primary rounded text-xs text-text-primary outline-none focus:border-accent"
           />
 
           <div className="flex gap-3">
             <div className="flex-1">
-              <label className="text-xs text-text-secondary block mb-1">Shortcut (optional)</label>
+              <label className="text-xs text-text-secondary block mb-1">{t("Shortcut (optional)")}</label>
               <input
                 type="text"
                 value={shortcut}
                 onChange={(e) => setShortcut(e.target.value)}
-                placeholder="e.g. Ctrl+Shift+1"
+                placeholder={t("e.g. Ctrl+Shift+1")}
                 className="w-full px-3 py-1 bg-bg-tertiary border border-border-primary rounded text-xs text-text-primary outline-none focus:border-accent font-mono"
               />
             </div>
             <div className="flex-1">
-              <label className="text-xs text-text-secondary block mb-1">Icon (optional)</label>
+              <label className="text-xs text-text-secondary block mb-1">{t("Icon (optional)")}</label>
               <input
                 type="text"
                 value={icon}
                 onChange={(e) => setIcon(e.target.value)}
-                placeholder="e.g. Archive, Star"
+                placeholder={t("e.g. Archive, Star")}
                 className="w-full px-3 py-1 bg-bg-tertiary border border-border-primary rounded text-xs text-text-primary outline-none focus:border-accent"
               />
             </div>
           </div>
 
           <div>
-            <div className="text-xs font-medium text-text-secondary mb-1.5">Action chain</div>
+            <div className="text-xs font-medium text-text-secondary mb-1.5">{t("Action chain")}</div>
             <div className="space-y-2">
               {actions.map((action, index) => {
                 const needsLabelParam = action.type === "applyLabel" || action.type === "removeLabel";
@@ -281,7 +283,7 @@ export function QuickStepEditor() {
                         >
                           {ACTION_TYPE_METADATA.map((m) => (
                             <option key={m.type} value={m.type}>
-                              {m.label}
+                              {t(m.label)}
                             </option>
                           ))}
                         </select>
@@ -293,7 +295,7 @@ export function QuickStepEditor() {
                           onChange={(e) => updateActionParams(index, { labelId: e.target.value })}
                           className="w-full bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
                         >
-                          <option value="">Select label...</option>
+                          <option value="">{t("Select label...")}</option>
                           {labels.map((l) => (
                             <option key={l.id} value={l.id}>{l.name}</option>
                           ))}
@@ -305,9 +307,9 @@ export function QuickStepEditor() {
                           onChange={(e) => updateActionParams(index, { category: e.target.value })}
                           className="w-full bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
                         >
-                          <option value="">Select category...</option>
+                          <option value="">{t("Select category...")}</option>
                           {ALL_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>{cat}</option>
+                            <option key={cat} value={cat}>{t(cat)}</option>
                           ))}
                         </select>
                       )}
@@ -317,19 +319,19 @@ export function QuickStepEditor() {
                           onChange={(e) => updateActionParams(index, { snoozeDuration: Number(e.target.value) })}
                           className="w-full bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
                         >
-                          <option value="">Select duration...</option>
-                          <option value={3600000}>1 hour</option>
-                          <option value={14400000}>4 hours</option>
-                          <option value={86400000}>Tomorrow</option>
-                          <option value={172800000}>2 days</option>
-                          <option value={604800000}>1 week</option>
+                          <option value="">{t("Select duration...")}</option>
+                          <option value={3600000}>{t("1 hour")}</option>
+                          <option value={14400000}>{t("4 hours")}</option>
+                          <option value={86400000}>{t("Tomorrow")}</option>
+                          <option value={172800000}>{t("2 days")}</option>
+                          <option value={604800000}>{t("1 week")}</option>
                         </select>
                       )}
                     </div>
                     <button
                       onClick={() => removeAction(index)}
                       className="p-1 text-text-tertiary hover:text-danger mt-0.5"
-                      title="Remove action"
+                      title={t("Remove action")}
                     >
                       <Trash2 size={12} />
                     </button>
@@ -342,7 +344,7 @@ export function QuickStepEditor() {
               className="flex items-center gap-1 text-xs text-accent hover:text-accent-hover mt-2"
             >
               <Plus size={12} />
-              Add action
+              {t("Add action")}
             </button>
           </div>
 
@@ -353,7 +355,7 @@ export function QuickStepEditor() {
               onChange={(e) => setContinueOnError(e.target.checked)}
               className="rounded"
             />
-            Continue on error (run remaining actions even if one fails)
+            {t("Continue on error (run remaining actions even if one fails)")}
           </label>
 
           <div className="flex items-center gap-2">
@@ -362,13 +364,13 @@ export function QuickStepEditor() {
               disabled={!name.trim() || actions.length === 0}
               className="px-3 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50"
             >
-              {editingId ? "Update" : "Save"}
+              {editingId ? t("Update") : t("Save")}
             </button>
             <button
               onClick={resetForm}
               className="px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary rounded-md transition-colors"
             >
-              Cancel
+              {t("Cancel")}
             </button>
           </div>
         </div>
@@ -377,7 +379,7 @@ export function QuickStepEditor() {
           onClick={() => setShowForm(true)}
           className="text-xs text-accent hover:text-accent-hover"
         >
-          + Add quick step
+          {t("+ Add quick step")}
         </button>
       )}
     </div>

@@ -8,10 +8,13 @@ import { getGmailClient } from "@/services/gmail/tokenManager";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import { useActiveLabel } from "@/hooks/useRouteNavigation";
 import { navigateToLabel, navigateBack, getSelectedThreadId } from "@/router/navigate";
+import { useT } from "@/i18n";
 
 interface Command {
   id: string;
   label: string;
+  /** Interpolation params when `label` contains `{placeholder}` tokens */
+  labelParams?: Record<string, string | number>;
   shortcut?: string;
   category: string;
   action: () => void;
@@ -23,6 +26,7 @@ interface CommandPaletteProps {
 }
 
 export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
+  const t = useT();
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -97,7 +101,8 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     // Templates
     ...templates.map((tmpl) => ({
       id: `template-${tmpl.id}`,
-      label: `Insert: ${tmpl.name}`,
+      label: "Insert: {name}",
+      labelParams: { name: tmpl.name },
       category: "Templates",
       action: () => {
         openComposer({
@@ -115,7 +120,9 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     ? commands.filter(
         (c) =>
           c.label.toLowerCase().includes(query.toLowerCase()) ||
-          c.category.toLowerCase().includes(query.toLowerCase()),
+          t(c.label, c.labelParams).toLowerCase().includes(query.toLowerCase()) ||
+          c.category.toLowerCase().includes(query.toLowerCase()) ||
+          t(c.category).toLowerCase().includes(query.toLowerCase()),
       )
     : commands;
 
@@ -161,7 +168,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
               setSelectedIdx(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Type a command..."
+            placeholder={t("Type a command...")}
             className="w-full bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
           />
         </div>
@@ -170,13 +177,13 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         <div className="max-h-80 overflow-y-auto py-1">
           {filtered.length === 0 ? (
             <div className="px-4 py-6 text-center text-sm text-text-tertiary">
-              No commands found
+              {t("No commands found")}
             </div>
           ) : (
             categories.map((cat) => (
               <div key={cat}>
                 <div className="px-4 py-1 text-[0.625rem] font-semibold uppercase tracking-wider text-text-tertiary">
-                  {cat}
+                  {t(cat)}
                 </div>
                 {filtered
                   .filter((c) => c.category === cat)
@@ -190,7 +197,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
                           globalIdx === selectedIdx ? "bg-bg-hover" : ""
                         }`}
                       >
-                        <span className="text-text-primary">{cmd.label}</span>
+                        <span className="text-text-primary">{t(cmd.label, cmd.labelParams)}</span>
                         {cmd.shortcut && (
                           <kbd className="text-[0.625rem] text-text-tertiary bg-bg-tertiary px-1.5 py-0.5 rounded">
                             {cmd.shortcut}

@@ -1,5 +1,15 @@
 import { getDb } from "./connection";
 
+export type ThreadSort = "date" | "priority";
+
+const PRIORITY_ORDER_SQL =
+  "CASE WHEN tp.priority = 'urgent' THEN 0 WHEN tp.priority = 'action' THEN 1 ELSE 2 END";
+
+const threadOrderClause = (sort: ThreadSort): string =>
+  sort === "priority"
+    ? `t.is_pinned DESC, ${PRIORITY_ORDER_SQL}, t.last_message_at DESC`
+    : "t.is_pinned DESC, t.last_message_at DESC";
+
 export interface DbThread {
   id: string;
   account_id: string;
@@ -17,6 +27,8 @@ export interface DbThread {
   is_muted: number;
   from_name: string | null;
   from_address: string | null;
+  priority?: string | null;
+  priority_reason?: string | null;
 }
 
 export async function getThreadsForAccount(
@@ -24,27 +36,30 @@ export async function getThreadsForAccount(
   labelId?: string,
   limit = 50,
   offset = 0,
+  sort: ThreadSort = "date",
 ): Promise<DbThread[]> {
   const db = await getDb();
   if (labelId) {
     return db.select<DbThread[]>(
-      `SELECT t.*, m.from_name, m.from_address FROM threads t
+      `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
        INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+       LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
          AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
        WHERE t.account_id = $1 AND tl.label_id = $2
        GROUP BY t.account_id, t.id
-       ORDER BY t.is_pinned DESC, t.last_message_at DESC
+       ORDER BY ${threadOrderClause(sort)}
        LIMIT $3 OFFSET $4`,
       [accountId, labelId, limit, offset],
     );
   }
   return db.select<DbThread[]>(
-    `SELECT t.*, m.from_name, m.from_address FROM threads t
+    `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
+     LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
      WHERE t.account_id = $1
-     ORDER BY t.is_pinned DESC, t.last_message_at DESC LIMIT $2 OFFSET $3`,
+     ORDER BY ${threadOrderClause(sort)} LIMIT $2 OFFSET $3`,
     [accountId, limit, offset],
   );
 }
@@ -54,34 +69,58 @@ export async function getThreadsForCategory(
   category: string,
   limit = 50,
   offset = 0,
+  sort: ThreadSort = "date",
 ): Promise<DbThread[]> {
   const db = await getDb();
   if (category === "Primary") {
     // Primary includes threads with NULL category (uncategorized)
     return db.select<DbThread[]>(
-      `SELECT t.*, m.from_name, m.from_address FROM threads t
+      `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
        INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
        LEFT JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
+       LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
          AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
        WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND (tc.category IS NULL OR tc.category = 'Primary')
        GROUP BY t.account_id, t.id
-       ORDER BY t.is_pinned DESC, t.last_message_at DESC
+       ORDER BY ${threadOrderClause(sort)}
        LIMIT $2 OFFSET $3`,
       [accountId, limit, offset],
     );
   }
   return db.select<DbThread[]>(
-    `SELECT t.*, m.from_name, m.from_address FROM threads t
+    `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
      INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
      INNER JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
+     LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
      WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND tc.category = $2
      GROUP BY t.account_id, t.id
-     ORDER BY t.is_pinned DESC, t.last_message_at DESC
+     ORDER BY ${threadOrderClause(sort)}
      LIMIT $3 OFFSET $4`,
     [accountId, category, limit, offset],
+  );
+}
+
+export async function getNeedsActionThreads(
+  accountId: string,
+  limit = 50,
+  offset = 0,
+): Promise<DbThread[]> {
+  const db = await getDb();
+  return db.select<DbThread[]>(
+    `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
+     INNER JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
+     INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+     LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+     WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND t.is_read = 0
+       AND tp.priority IN ('urgent', 'action')
+     GROUP BY t.account_id, t.id
+     ORDER BY CASE WHEN tp.priority = 'urgent' THEN 0 ELSE 1 END, t.last_message_at DESC
+     LIMIT $2 OFFSET $3`,
+    [accountId, limit, offset],
   );
 }
 
@@ -157,7 +196,8 @@ export async function getThreadById(
 ): Promise<DbThread | undefined> {
   const db = await getDb();
   const rows = await db.select<DbThread[]>(
-    `SELECT t.*, m.from_name, m.from_address FROM threads t
+    `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
+     LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
      WHERE t.account_id = $1 AND t.id = $2

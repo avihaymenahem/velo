@@ -6,6 +6,7 @@ import Image from "@tiptap/extension-image";
 import { Trash2, Pencil, ChevronDown } from "lucide-react";
 import { EditorToolbar } from "@/components/composer/EditorToolbar";
 import { useAccountStore } from "@/stores/accountStore";
+import { useT } from "@/i18n";
 import {
   getTemplatesForAccount,
   insertTemplate,
@@ -17,6 +18,7 @@ import { TEMPLATE_VARIABLES } from "@/utils/templateVariables";
 
 export function TemplateEditor() {
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const t = useT();
   const [templates, setTemplates] = useState<DbTemplate[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -28,7 +30,7 @@ export function TemplateEditor() {
     extensions: [
       StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
       Image.configure({ inline: true, allowBase64: true }),
-      Placeholder.configure({ placeholder: "Write your template..." }),
+      Placeholder.configure({ placeholder: t("Write your template...") }),
     ],
     content: "",
     editorProps: {
@@ -142,14 +144,14 @@ export function TemplateEditor() {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Template name"
+            placeholder={t("Template name")}
             className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
           />
           <input
             type="text"
             value={subject}
             onChange={(e) => setSubject(e.target.value)}
-            placeholder="Subject (optional)"
+            placeholder={t("Subject (optional)")}
             className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
           />
           <div className="border border-border-primary rounded overflow-hidden bg-bg-tertiary">
@@ -165,7 +167,7 @@ export function TemplateEditor() {
             type="text"
             value={shortcut}
             onChange={(e) => setShortcut(e.target.value)}
-            placeholder="Shortcut (optional, e.g. /thanks)"
+            placeholder={t("Shortcut (optional, e.g. /thanks)")}
             className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
           />
           <div className="flex items-center gap-2">
@@ -174,13 +176,13 @@ export function TemplateEditor() {
               disabled={!name.trim()}
               className="px-3 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50"
             >
-              {editingId ? "Update" : "Save"}
+              {editingId ? t("Update") : t("Save")}
             </button>
             <button
               onClick={resetForm}
               className="px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary rounded-md transition-colors"
             >
-              Cancel
+              {t("Cancel")}
             </button>
           </div>
         </div>
@@ -189,7 +191,7 @@ export function TemplateEditor() {
           onClick={() => setShowForm(true)}
           className="text-xs text-accent hover:text-accent-hover"
         >
-          + Add template
+          {t("+ Add template")}
         </button>
       )}
     </div>
@@ -198,6 +200,7 @@ export function TemplateEditor() {
 
 function InsertVariableDropdown({ onInsert }: { onInsert: (variable: string) => void }) {
   const [open, setOpen] = useState(false);
+  const t = useT();
 
   return (
     <div className="relative">
@@ -206,7 +209,7 @@ function InsertVariableDropdown({ onInsert }: { onInsert: (variable: string) => 
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1 text-xs text-accent hover:text-accent-hover transition-colors"
       >
-        Insert variable
+        {t("Insert variable")}
         <ChevronDown size={12} className={open ? "rotate-180 transition-transform" : "transition-transform"} />
       </button>
       {open && (
@@ -222,7 +225,7 @@ function InsertVariableDropdown({ onInsert }: { onInsert: (variable: string) => 
               className="w-full text-left px-3 py-1.5 hover:bg-bg-hover text-xs flex items-center justify-between gap-3"
             >
               <code className="text-accent">{v.key}</code>
-              <span className="text-text-tertiary">{v.desc}</span>
+              <span className="text-text-tertiary">{t(v.desc)}</span>
             </button>
           ))}
         </div>

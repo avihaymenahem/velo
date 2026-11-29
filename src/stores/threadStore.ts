@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ThreadPriority } from "@/services/db/threadPriorities";
 
 export interface Thread {
   id: string;
@@ -15,6 +16,8 @@ export interface Thread {
   labelIds: string[];
   fromName: string | null;
   fromAddress: string | null;
+  priority?: ThreadPriority | null;
+  priorityReason?: string | null;
 }
 
 interface ThreadState {

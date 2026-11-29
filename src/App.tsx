@@ -13,6 +13,8 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
+import { useI18nStore } from "./i18n";
+import { useT } from "@/i18n";
 import {
   startBackgroundSync,
   stopBackgroundSync,
@@ -95,6 +97,7 @@ function useRouterSyncBridge() {
 import { useThreadStore } from "./stores/threadStore";
 
 export default function App() {
+  const t = useT();
   const theme = useUIStore((s) => s.theme);
   const fontScale = useUIStore((s) => s.fontScale);
   const colorTheme = useUIStore((s) => s.colorTheme);
@@ -103,6 +106,7 @@ export default function App() {
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [initialized, setInitialized] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncStatusIsError, setSyncStatusIsError] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [showAskInbox, setShowAskInbox] = useState(false);
@@ -192,6 +196,12 @@ export default function App() {
 
         const ui = useUIStore.getState();
 
+        // Restore app language
+        const savedLanguage = await getSetting("language");
+        if (savedLanguage === "en" || savedLanguage === "zh-CN") {
+          useI18nStore.getState().setLanguage(savedLanguage);
+        }
+
         // Restore persisted theme
         const savedTheme = await getSetting("theme");
         if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") {
@@ -269,6 +279,12 @@ export default function App() {
         const savedViewMode = await getSetting("inbox_view_mode");
         if (savedViewMode === "unified" || savedViewMode === "split") {
           ui.setInboxViewMode(savedViewMode);
+        }
+
+        // Restore email list sort order
+        const savedEmailSort = await getSetting("email_sort");
+        if (savedEmailSort === "date" || savedEmailSort === "priority") {
+          ui.setEmailSort(savedEmailSort);
         }
 
         // Restore reduce motion preference
@@ -388,19 +404,24 @@ export default function App() {
         if (progress) {
           if (progress.phase === "messages") {
             setSyncStatus(
-              `Syncing: ${progress.current}/${progress.total} messages`,
+              t("Syncing: {current}/{total} messages", { current: progress.current, total: progress.total }),
             );
           } else if (progress.phase === "labels") {
-            setSyncStatus("Syncing labels...");
+            setSyncStatus(t("Syncing labels..."));
           } else if (progress.phase === "threads") {
-            setSyncStatus(`Building threads... (${progress.current}/${progress.total})`);
+            setSyncStatus(t("Building threads... ({current}/{total})", { current: progress.current, total: progress.total }));
           }
         } else {
-          setSyncStatus("Syncing...");
+          setSyncStatus(t("Syncing..."));
         }
+        setSyncStatusIsError(false);
       } else if (status === "done") {
-        setSyncStatus("Sync complete");
-        setTimeout(() => setSyncStatus(null), 2_000);
+        setSyncStatus(t("Sync complete"));
+        setSyncStatusIsError(false);
+        setTimeout(() => {
+          setSyncStatus(null);
+          setSyncStatusIsError(false);
+        }, 2_000);
         window.dispatchEvent(new Event("velo-sync-done"));
         updateBadgeCount();
 
@@ -412,15 +433,19 @@ export default function App() {
             .catch((err) => console.error("Backfill error:", err));
         }
       } else if (status === "error") {
-        setSyncStatus(error ? `Sync failed: ${formatSyncError(error)}` : "Sync failed");
+        setSyncStatusIsError(true);
+        setSyncStatus(error ? t("Sync failed: {error}", { error: formatSyncError(error) }) : t("Sync failed"));
         // Still dispatch sync-done so the UI refreshes with any partially stored data
         window.dispatchEvent(new Event("velo-sync-done"));
         // Auto-clear the error after 8 seconds
-        setTimeout(() => setSyncStatus(null), 8_000);
+        setTimeout(() => {
+          setSyncStatus(null);
+          setSyncStatusIsError(false);
+        }, 8_000);
       }
     });
     return unsub;
-  }, []);
+  }, [t]);
 
   // Sync theme class to <html> element
   useEffect(() => {
@@ -533,7 +558,7 @@ export default function App() {
             <div className="absolute inset-0 rounded-full border-2 border-accent/20" />
             <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-accent animate-spin" />
           </div>
-          <span className="text-xs text-text-tertiary animate-pulse">Loading your inbox...</span>
+          <span className="text-xs text-text-tertiary animate-pulse">{t("Loading your inbox...")}</span>
         </div>
       </div>
     );
@@ -567,7 +592,7 @@ export default function App() {
       {syncStatus && (
         <div
           className={`fixed bottom-0 left-0 right-0 glass-panel text-white text-xs px-4 py-1.5 text-center z-40 animate-[slideUp_200ms_ease-out,fadeIn_200ms_ease-out] ${
-            syncStatus.startsWith("Sync failed") ? "bg-danger/90" : "bg-accent/90"
+            syncStatusIsError ? "bg-danger/90" : "bg-accent/90"
           }`}
         >
           {syncStatus}

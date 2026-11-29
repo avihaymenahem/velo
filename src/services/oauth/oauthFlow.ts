@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { OAuthProviderConfig } from "./providers";
+import { t } from "@/i18n";
 
 const OAUTH_CALLBACK_PORT = 17248;
 
@@ -102,7 +103,7 @@ export async function startProviderOAuthFlow(
   const result = await serverPromise;
 
   if (result.state !== oauthState) {
-    throw new Error("OAuth state mismatch — possible CSRF attack. Please try again.");
+    throw new Error(t("OAuth state mismatch — possible CSRF attack. Please try again."));
   }
 
   const tokens = await exchangeCode(
@@ -160,7 +161,7 @@ export async function refreshProviderToken(
 
 function parseIdToken(idToken: string): Record<string, unknown> {
   const payload = idToken.split(".")[1];
-  if (!payload) throw new Error("Invalid ID token format");
+  if (!payload) throw new Error(t("Invalid ID token format"));
   const decoded = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
   return JSON.parse(decoded);
 }
@@ -184,7 +185,7 @@ async function fetchUserInfo(
   }
 
   if (!provider.userInfoUrl) {
-    throw new Error(`Provider ${provider.id} has no user info endpoint`);
+    throw new Error(t("Provider {provider} has no user info endpoint", { provider: provider.id }));
   }
 
   const response = await fetch(provider.userInfoUrl, {
@@ -192,7 +193,7 @@ async function fetchUserInfo(
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch user info: ${await response.text()}`);
+    throw new Error(t("Failed to fetch user info: {error}", { error: await response.text() }));
   }
 
   const data = await response.json();

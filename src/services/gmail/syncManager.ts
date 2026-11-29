@@ -239,6 +239,15 @@ async function syncAccountInternal(accountId: string): Promise<void> {
     // since those emit progress via statusCallback inside syncImapAccount.
     statusCallback?.(accountId, "done");
 
+    // Fire-and-forget post-sync AI passes: categorize new inbox threads,
+    // then classify their processing priority. Hooked here (not inside
+    // deltaSync) so IMAP accounts get them too.
+    import("@/services/ai/categorizationManager")
+      .then(({ categorizeNewThreads }) => categorizeNewThreads(accountId))
+      .then(() => import("@/services/priority/prioritizeManager"))
+      .then(({ prioritizeNewThreads }) => prioritizeNewThreads(accountId))
+      .catch((err) => console.error("Post-sync AI pass failed:", err));
+
     // Sync calendar alongside email (non-blocking — calendar errors don't affect email sync)
     syncCalendarForAccount(accountId).catch((err) => {
       console.warn(`[syncManager] Calendar sync error for ${accountId}:`, err);

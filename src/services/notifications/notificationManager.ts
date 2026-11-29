@@ -10,6 +10,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useComposerStore } from "../../stores/composerStore";
 import { navigateToLabel } from "../../router/navigate";
 import { normalizeEmail } from "@/utils/emailUtils";
+import { t } from "@/i18n";
 
 let initialized = false;
 let notificationsEnabled = true;
@@ -65,8 +66,8 @@ export async function initNotifications(): Promise<void> {
       {
         id: "email",
         actions: [
-          { id: "reply", title: "Reply" },
-          { id: "archive", title: "Archive" },
+          { id: "reply", title: t("Reply") },
+          { id: "archive", title: t("Archive") },
         ],
       },
     ]);
@@ -131,13 +132,13 @@ export function queueNewEmailNotification(
     if (pendingCount === 1) {
       sendNotification({
         title: from,
-        body: subject || "(No subject)",
+        body: subject || t("(No subject)"),
         actionTypeId: "email",
       });
     } else if (pendingCount > 1) {
       sendNotification({
         title: "Velo",
-        body: `${pendingCount} new emails`,
+        body: t("{count} new emails", { count: pendingCount }),
         actionTypeId: "email",
       });
     }
@@ -149,6 +150,7 @@ export function queueNewEmailNotification(
 /**
  * Determine if a new email should trigger a notification based on smart notification settings.
  * Pure function — no I/O, all config is passed in from the sync cycle.
+ * Low-priority/FYI threads are suppressed so notifications only surface work.
  */
 export function shouldNotifyForMessage(
   smartEnabled: boolean,
@@ -156,7 +158,11 @@ export function shouldNotifyForMessage(
   vipSenders: Set<string>,
   threadCategory: string | null,
   fromAddress?: string,
+  threadPriority?: string | null,
 ): boolean {
+  // Priority gate: only urgent/action-needed emails deserve an interruption
+  if (threadPriority === "urgent" || threadPriority === "action") return true;
+  if (threadPriority === "fyi" || threadPriority === "low") return false;
   if (!smartEnabled) return true; // Smart notifications off → notify everything
   if (fromAddress && vipSenders.has(normalizeEmail(fromAddress))) return true; // VIP always notifies
   const category = threadCategory ?? "Primary"; // uncategorized defaults to Primary
@@ -176,8 +182,8 @@ export function notifyFollowUpDue(
   lastNotificationContext = ctx;
   if (threadId) recentContexts.set(threadId, ctx);
   sendNotification({
-    title: "Follow up needed",
-    body: subject || "(No subject)",
+    title: t("Follow up needed"),
+    body: subject || t("(No subject)"),
     actionTypeId: "email",
   });
 }
@@ -188,8 +194,8 @@ export function notifyFollowUpDue(
 export function notifySnoozeReturn(subject: string): void {
   if (!notificationsEnabled) return;
   sendNotification({
-    title: "Snoozed email returned",
-    body: subject || "(No subject)",
+    title: t("Snoozed email returned"),
+    body: subject || t("(No subject)"),
     actionTypeId: "default",
   });
 }

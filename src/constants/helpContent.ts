@@ -62,6 +62,7 @@ import {
   Paperclip,
   Tags,
   FolderInput,
+  Flag,
 } from "lucide-react";
 
 // ---------- Types ----------
@@ -771,6 +772,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           {
             text: "Choose which model to use for each provider in Settings (e.g., Claude Haiku 4.5, GPT-4o Mini, Gemini 2.5 Flash).",
           },
+          { text: "You can also point the app at any OpenAI-compatible API — see Custom AI provider below." },
           { text: "Your data goes directly to the provider API — no middleman." },
           { text: "API keys are stored securely in your local database." },
           { text: "AI results are cached locally to reduce API calls." },
@@ -853,6 +855,38 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "AI searches your local database for relevant emails." },
           { text: "Answers include references to specific threads you can click to open." },
         ],
+      },
+      {
+        id: "email-priorities",
+        icon: Flag,
+        title: "Email priority triage",
+        summary: "AI flags what needs action so you can skip the rest.",
+        description:
+          "Every new inbox email is automatically graded into four levels: Urgent (must handle today), Action Needed (reply or do something), FYI (just be aware), and Low (can skip). Bulk mail like promotions is flagged Low without any AI call, VIP senders are always Urgent, and only the ambiguous ones go to the AI batch. Open the \"Needs Action\" view in the sidebar to see only unread Urgent and Action emails — the daily digest card there summarizes today's low-priority mail in one paragraph so you can skip reading them individually.",
+        tips: [
+          { text: "Open \"Needs Action\" in the sidebar to see only what needs you." },
+          { text: "Urgent threads show a red flag and a red edge stripe; Action shows an orange flag." },
+          { text: "Sort any list by priority with the sort menu in the list header." },
+          { text: "Right-click a thread, or use the chip row in the thread view, to override the priority manually — manual choices stick." },
+          { text: "Notifications only fire for Urgent and Action emails." },
+          { text: "Toggle auto-prioritization in Settings > AI > Auto-prioritize inbox." },
+        ],
+        relatedSettingsTab: "ai",
+      },
+      {
+        id: "custom-ai-provider",
+        icon: Server,
+        title: "Custom AI provider",
+        summary: "Use any OpenAI-compatible API as your AI backend.",
+        description:
+          "Beyond the built-in providers, you can point the app at any OpenAI-compatible API — Zhipu GLM, DeepSeek, Kimi, Qwen, or a self-hosted endpoint. Enter a Base URL, an API key (optional for local servers), and a model name; preset buttons fill in the common providers automatically. All AI features — summaries, smart replies, compose, prioritization, and the daily digest — work through it.",
+        tips: [
+          { text: "Choose \"Custom (OpenAI-compatible)\" in Settings > AI." },
+          { text: "Preset buttons fill in Zhipu GLM, DeepSeek, Kimi, and Qwen automatically." },
+          { text: "The API key is optional — local OpenAI-compatible endpoints work without one." },
+          { text: "Use Test Connection to verify your settings before saving." },
+        ],
+        relatedSettingsTab: "ai",
       },
     ],
   },
@@ -1096,6 +1130,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
     label: "Appearance & Layout",
     icon: Palette,
     cards: [
+      {
+        id: "language",
+        icon: Globe,
+        title: "App language",
+        summary: "Use Velo in English or Simplified Chinese.",
+        description:
+          "Choose the interface language: English or Simplified Chinese (简体中文). The setting applies immediately to the whole app — sidebar, email list, composer, settings, and help pages all switch at once, without restarting. Your choice is saved and restored on every launch, and each pop-out window follows it too.",
+        tips: [
+          { text: "Change language in Settings > General > Language." },
+          { text: "The switch applies instantly — no restart needed." },
+          { text: "Pop-out thread and compose windows follow the language too." },
+          { text: "Help pages are fully translated for each language." },
+        ],
+        relatedSettingsTab: "general",
+      },
       {
         id: "theme",
         icon: Sun,

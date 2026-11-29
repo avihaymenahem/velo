@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { navigateToSettings } from "@/router/navigate";
 import type { HelpCard as HelpCardData } from "@/constants/helpContent";
+import { useT } from "@/i18n";
 
 interface HelpCardProps {
   card: HelpCardData;
@@ -9,6 +10,7 @@ interface HelpCardProps {
 }
 
 export function HelpCard({ card, isExpanded, onToggle }: HelpCardProps) {
+  const t = useT();
   const Icon = card.icon;
 
   return (
@@ -69,7 +71,7 @@ export function HelpCard({ card, isExpanded, onToggle }: HelpCardProps) {
                 }}
                 className="text-xs text-accent hover:text-accent-hover transition-colors"
               >
-                Open in Settings &rarr;
+                {t("Open in Settings →")}
               </button>
             )}
           </div>

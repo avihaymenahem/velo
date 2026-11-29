@@ -1,3 +1,5 @@
+import { t } from "@/i18n";
+
 interface CalDavPreset {
   name: string;
   domains: string[];
@@ -158,11 +160,14 @@ export async function testCalDavConnection(
 
     return {
       success: true,
-      message: `Connected — found ${calendars.length} calendar${calendars.length !== 1 ? "s" : ""}`,
+      message:
+        calendars.length === 1
+          ? t("Connected — found 1 calendar")
+          : t("Connected — found {count} calendars", { count: calendars.length }),
       calendarCount: calendars.length,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Connection failed";
+    const message = err instanceof Error ? err.message : t("Connection failed");
     return { success: false, message };
   }
 }

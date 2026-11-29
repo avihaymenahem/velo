@@ -10,6 +10,7 @@ import { applyFiltersToMessages } from "../filters/filterEngine";
 import { getSetting } from "../db/settings";
 import { getMutedThreadIds } from "../db/threads";
 import { getThreadCategory } from "../db/threadCategories";
+import { getThreadPriority } from "../db/threadPriorities";
 import { getVipSenders } from "../db/notificationVips";
 import { getPendingOpsForResource } from "../db/pendingOperations";
 
@@ -387,7 +388,8 @@ export async function deltaSync(
           for (const parsed of parsedMessages) {
             if (newInboxMessageIds.has(parsed.id) && !mutedThreadIds.has(threadId)) {
               const fromAddr = parsed.fromAddress ?? undefined;
-              if (shouldNotifyForMessage(smartNotifications, notifyCategories, vipSenders, await getThreadCategory(accountId, threadId), fromAddr)) {
+              const threadPriority = await getThreadPriority(accountId, threadId).then((p) => p?.priority ?? null).catch(() => null);
+              if (shouldNotifyForMessage(smartNotifications, notifyCategories, vipSenders, await getThreadCategory(accountId, threadId), fromAddr, threadPriority)) {
                 const sender = parsed.fromName ?? parsed.fromAddress ?? "Unknown";
                 queueNewEmailNotification(
                   sender,
@@ -422,11 +424,6 @@ export async function deltaSync(
     );
 
     await updateAccountSyncState(accountId, latestHistoryId);
-
-    // Fire-and-forget AI categorization for new threads
-    import("@/services/ai/categorizationManager")
-      .then(({ categorizeNewThreads }) => categorizeNewThreads(accountId))
-      .catch((err) => console.error("Categorization error:", err));
   } catch (err) {
     // historyId might be too old — need full re-sync
     const message = err instanceof Error ? err.message : String(err);

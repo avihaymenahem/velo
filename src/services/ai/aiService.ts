@@ -2,6 +2,7 @@ import { getActiveProvider } from "./providerManager";
 import { getAiCache, setAiCache } from "@/services/db/aiCache";
 import { AiError } from "./errors";
 import type { DbMessage } from "@/services/db/messages";
+import { t } from "@/i18n";
 import {
   SUMMARIZE_PROMPT,
   COMPOSE_PROMPT,
@@ -14,6 +15,8 @@ import {
   ASK_INBOX_PROMPT,
   SMART_LABEL_PROMPT,
   EXTRACT_TASK_PROMPT,
+  PRIORITIZE_PROMPT,
+  DIGEST_PROMPT,
 } from "./prompts";
 
 async function callAi(systemPrompt: string, userContent: string): Promise<string> {
@@ -24,10 +27,10 @@ async function callAi(systemPrompt: string, userContent: string): Promise<string
     if (err instanceof AiError) throw err;
     const message = err instanceof Error ? err.message : String(err);
     if (message.includes("401") || message.includes("authentication")) {
-      throw new AiError("AUTH_ERROR", "Invalid API key");
+      throw new AiError("AUTH_ERROR", t("Invalid API key"));
     }
     if (message.includes("429") || message.includes("rate")) {
-      throw new AiError("RATE_LIMITED", "Rate limited — please try again shortly");
+      throw new AiError("RATE_LIMITED", t("Rate limited — please try again shortly"));
     }
     throw new AiError("NETWORK_ERROR", message);
   }
@@ -180,6 +183,61 @@ export async function categorizeThreads(
   }
 
   return categories;
+}
+
+const VALID_PRIORITIES = new Set(["urgent", "action", "fyi", "low"]);
+
+/**
+ * AI batch prioritization. Input threads should already have rule-based hits
+ * filtered out by the caller. Returns a map of thread ID -> {priority, reason},
+ * validating thread IDs and priority levels against the input.
+ */
+export async function prioritizeThreads(
+  threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
+): Promise<Map<string, { priority: string; reason: string | null }>> {
+  const input = threads
+    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
+    .join("\n");
+
+  const validThreadIds = new Set(threads.map((t) => t.id));
+
+  const result = await callAi(PRIORITIZE_PROMPT, input);
+  const priorities = new Map<string, { priority: string; reason: string | null }>();
+
+  for (const line of result.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const firstColon = trimmed.indexOf(":");
+    if (firstColon === -1) continue;
+    const threadId = trimmed.slice(0, firstColon).trim();
+    const rest = trimmed.slice(firstColon + 1);
+    const secondColon = rest.indexOf(":");
+    const priority = (secondColon === -1 ? rest : rest.slice(0, secondColon)).trim();
+    const reason = secondColon === -1 ? null : rest.slice(secondColon + 1).trim();
+    // Validate: only accept known thread IDs and valid priority levels
+    if (threadId && priority && validThreadIds.has(threadId) && VALID_PRIORITIES.has(priority)) {
+      priorities.set(threadId, { priority, reason: reason ? reason.slice(0, 100) : null });
+    }
+  }
+
+  return priorities;
+}
+
+/**
+ * Generate a one-paragraph digest over today's low-priority emails so the
+ * user can skip reading them individually.
+ */
+export async function generateDailyDigest(
+  items: { fromAddress: string | null; subject: string | null; snippet: string | null }[],
+): Promise<string> {
+  if (items.length === 0) return "";
+  const input = items
+    .map(
+      (i) =>
+        `<email_content>From:${i.fromAddress ?? "unknown"} | Subject:${i.subject ?? ""} | ${(i.snippet ?? "").slice(0, 120)}</email_content>`,
+    )
+    .join("\n");
+  return callAi(DIGEST_PROMPT, input);
 }
 
 export async function classifyThreadsBySmartLabels(

@@ -40,9 +40,12 @@ import {
   Paperclip,
   FolderSearch,
   Loader2,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { useTaskStore } from "@/stores/taskStore";
+import { useT } from "@/i18n";
+import { getNeedsActionUnreadCount } from "@/services/db/threadPriorities";
 
 interface SidebarProps {
   collapsed: boolean;
@@ -51,6 +54,7 @@ interface SidebarProps {
 
 export const ALL_NAV_ITEMS: { id: string; label: string; icon: LucideIcon }[] = [
   { id: "inbox", label: "Inbox", icon: Inbox },
+  { id: "needs-action", label: "Needs Action", icon: Zap },
   { id: "starred", label: "Starred", icon: Star },
   { id: "snoozed", label: "Snoozed", icon: Clock },
   { id: "sent", label: "Sent", icon: Send },
@@ -129,6 +133,7 @@ function DroppableLabelItem({
   onEditClick: () => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: label.id });
+  const t = useT();
   const initial = (label.name[0] ?? "?").toUpperCase();
 
   return (
@@ -178,7 +183,7 @@ function DroppableLabelItem({
             onClick={(e) => { e.stopPropagation(); onEditClick(); }}
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onEditClick(); } }}
             className="opacity-0 group-hover:opacity-100 p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-opacity"
-            title="Edit label"
+            title={t("Edit label")}
           >
             <Pencil size={12} />
           </span>
@@ -206,6 +211,7 @@ function getSmartFolderIcon(iconName: string): LucideIcon {
 const LABELS_COLLAPSED_COUNT = 3;
 
 export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
+  const t = useT();
   const activeLabel = useActiveLabel();
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const sidebarNavConfig = useUIStore((s) => s.sidebarNavConfig);
@@ -288,6 +294,9 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
         if (activeAccountId) {
           loadLabels(activeAccountId);
           refreshSmartFolderCounts(activeAccountId);
+          getNeedsActionUnreadCount(activeAccountId)
+            .then(setNeedsActionCount)
+            .catch(() => {});
         }
         useUIStore.getState().setSyncingFolder(null);
       }, 500);
@@ -335,6 +344,19 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
 
   const [showSmartFolderModal, setShowSmartFolderModal] = useState(false);
 
+  // Needs-action unread count (urgent/action threads in inbox)
+  const [needsActionCount, setNeedsActionCount] = useState(0);
+
+  useEffect(() => {
+    if (!activeAccountId) {
+      setNeedsActionCount(0);
+      return;
+    }
+    getNeedsActionUnreadCount(activeAccountId)
+      .then(setNeedsActionCount)
+      .catch(() => setNeedsActionCount(0));
+  }, [activeAccountId]);
+
   const handleAddSmartFolder = useCallback(() => {
     setShowSmartFolderModal(true);
   }, []);
@@ -355,7 +377,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
           onClick={() => openComposer()}
           className="w-full flex items-center justify-center gap-2 bg-accent hover:bg-accent-hover text-white rounded-lg py-2 text-sm font-medium interactive-btn"
         >
-          {collapsed ? <Plus size={16} /> : "Compose"}
+          {collapsed ? <Plus size={16} /> : t("Compose")}
         </button>
       </div>
 
@@ -377,7 +399,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                   }
                 }}
                 onContextMenu={(e) => handleNavContextMenu(e, item.id)}
-                title={collapsed ? item.label : undefined}
+                title={collapsed ? t(item.label) : undefined}
               >
                 {() => (
                   <>
@@ -387,11 +409,16 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                       <Icon size={18} className="shrink-0" />
                     )}
                     {!collapsed && (
-                      <span className="flex-1 truncate">{item.label}</span>
+                      <span className="flex-1 truncate">{t(item.label)}</span>
                     )}
                     {item.id === "tasks" && taskIncompleteCount > 0 && !collapsed && (
                       <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 rounded-full leading-normal">
                         {taskIncompleteCount}
+                      </span>
+                    )}
+                    {item.id === "needs-action" && needsActionCount > 0 && !collapsed && (
+                      <span className="text-[0.625rem] bg-danger/15 text-danger px-1.5 rounded-full leading-normal">
+                        {needsActionCount}
                       </span>
                     )}
                     {isInbox && !collapsed && (
@@ -409,7 +436,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                             setInboxViewMode(inboxViewMode === "split" ? "unified" : "split");
                           }
                         }}
-                        title={inboxViewMode === "split" ? "Switch to unified inbox" : "Switch to split inbox"}
+                        title={inboxViewMode === "split" ? t("Switch to unified inbox") : t("Switch to split inbox")}
                         className={`p-1 rounded transition-colors ${
                           inboxViewMode === "split"
                             ? "text-accent hover:bg-accent/10"
@@ -441,7 +468,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                         }`}
                       >
                         <CatIcon size={14} className="shrink-0" />
-                        <span className="flex-1 truncate">{cat.label}</span>
+                        <span className="flex-1 truncate">{t(cat.label)}</span>
                       </button>
                     );
                   })}
@@ -457,12 +484,12 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
             {!collapsed && (
               <div className="flex items-center justify-between px-3 pt-4 pb-1">
                 <span className="text-xs font-medium text-sidebar-text/60 uppercase tracking-wider">
-                  Smart Folders
+                  {t("Smart Folders")}
                 </span>
                 <button
                   onClick={handleAddSmartFolder}
                   className="p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-colors"
-                  title="Add smart folder"
+                  title={t("Add smart folder")}
                 >
                   <Plus size={14} />
                 </button>
@@ -512,12 +539,12 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
             {!collapsed && (
               <div className="flex items-center justify-between px-3 pt-4 pb-1">
                 <span className="text-xs font-medium text-sidebar-text/60 uppercase tracking-wider">
-                  Labels
+                  {t("Labels")}
                 </span>
                 <button
                   onClick={handleAddLabel}
                   className="p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-colors"
-                  title="Add label"
+                  title={t("Add label")}
                 >
                   <Plus size={14} />
                 </button>
@@ -579,12 +606,12 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                 {labelsExpanded ? (
                   <>
                     <ChevronUp size={12} />
-                    <span>Show less</span>
+                    <span>{t("Show less")}</span>
                   </>
                 ) : (
                   <>
                     <ChevronDown size={12} />
-                    <span>{labels.length - LABELS_COLLAPSED_COUNT} more</span>
+                    <span>{t("{count} more", { count: labels.length - LABELS_COLLAPSED_COUNT })}</span>
                   </>
                 )}
               </button>
@@ -612,10 +639,10 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
               ? "bg-accent/10 text-accent font-medium"
               : "text-sidebar-text hover:bg-sidebar-hover"
           }`}
-          title="Settings"
+          title={t("Settings")}
         >
           <Settings size={18} className="shrink-0" />
-          {!collapsed && <span>Settings</span>}
+          {!collapsed && <span>{t("Settings")}</span>}
         </button>
         <button
           onClick={() => navigateToLabel("help")}
@@ -626,14 +653,14 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
               ? "bg-accent/10 text-accent font-medium"
               : "text-sidebar-text hover:bg-sidebar-hover"
           }`}
-          title="Help"
+          title={t("Help")}
         >
           <HelpCircle size={18} className="shrink-0" />
         </button>
         <button
           onClick={toggleSidebar}
           className="p-2 text-sidebar-text/60 hover:text-sidebar-text hover:bg-sidebar-hover rounded-md transition-colors"
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? t("Expand sidebar") : t("Collapse sidebar")}
         >
           {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
@@ -649,10 +676,10 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
             activeAccountId ?? undefined,
           );
         }}
-        title="New Smart Folder"
+        title={t("New Smart Folder")}
         fields={[
-          { key: "name", label: "Name", placeholder: "e.g. Unread from boss" },
-          { key: "query", label: "Search query", placeholder: "e.g. is:unread from:boss" },
+          { key: "name", label: t("Name"), placeholder: t("e.g. Unread from boss") },
+          { key: "query", label: t("Search query"), placeholder: t("e.g. is:unread from:boss") },
         ]}
       />
 
@@ -664,6 +691,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
 
 function PendingOpsIndicator({ collapsed }: { collapsed: boolean }) {
   const pendingOpsCount = useUIStore((s) => s.pendingOpsCount);
+  const t = useT();
   if (pendingOpsCount <= 0) return null;
 
   return (
@@ -674,7 +702,7 @@ function PendingOpsIndicator({ collapsed }: { collapsed: boolean }) {
         </div>
       ) : (
         <div className="text-xs text-text-secondary">
-          {pendingOpsCount} pending {pendingOpsCount === 1 ? "change" : "changes"}
+          {t("{count} pending changes", { count: pendingOpsCount })}
         </div>
       )}
     </div>

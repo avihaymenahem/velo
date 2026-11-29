@@ -5,8 +5,10 @@ import { useThreadStore } from "@/stores/threadStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { InputDialog } from "@/components/ui/InputDialog";
 import { Search, X, FolderPlus } from "lucide-react";
+import { useT } from "@/i18n";
 
 export function SearchBar() {
+  const t = useT();
   const searchQuery = useThreadStore((s) => s.searchQuery);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -68,7 +70,7 @@ export function SearchBar() {
         value={searchQuery}
         onChange={(e) => handleChange(e.target.value)}
         onKeyDown={handleKeyDown}
-        placeholder="Search... (from: to: has:attachment)"
+        placeholder={t("Search... (from: to: has:attachment)")}
         className="w-full bg-bg-tertiary text-text-primary text-sm pl-8 pr-14 py-1.5 rounded-md border border-border-primary focus:border-accent focus:outline-none placeholder:text-text-tertiary"
       />
       {searchQuery && (
@@ -77,7 +79,7 @@ export function SearchBar() {
             <button
               onClick={handleSaveAsSmartFolder}
               className="text-text-tertiary hover:text-accent transition-colors"
-              title="Save as Smart Folder"
+              title={t("Save as Smart Folder")}
             >
               <FolderPlus size={14} />
             </button>
@@ -96,11 +98,11 @@ export function SearchBar() {
         onSubmit={(values) => {
           useSmartFolderStore.getState().createFolder(values.name!.trim(), useThreadStore.getState().searchQuery.trim(), activeAccountId ?? undefined);
         }}
-        title="Save as Smart Folder"
+        title={t("Save as Smart Folder")}
         fields={[
-          { key: "name", label: "Name", defaultValue: searchQuery.trim() },
+          { key: "name", label: t("Name"), defaultValue: searchQuery.trim() },
         ]}
-        submitLabel="Save"
+        submitLabel={t("Save")}
       />
     </div>
   );

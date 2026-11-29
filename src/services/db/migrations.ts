@@ -775,6 +775,29 @@ const MIGRATIONS = [
     description: "Accept self-signed certificates for IMAP/SMTP",
     sql: `ALTER TABLE accounts ADD COLUMN accept_invalid_certs INTEGER DEFAULT 0;`,
   },
+  {
+    version: 24,
+    description: "Thread priority classification (urgent/action/fyi/low)",
+    sql: `
+      -- AI/rule-based processing priority per thread
+      CREATE TABLE IF NOT EXISTS thread_priorities (
+        account_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        reason TEXT,
+        is_manual INTEGER DEFAULT 0,
+        created_at INTEGER DEFAULT (unixepoch()),
+        updated_at INTEGER DEFAULT (unixepoch()),
+        PRIMARY KEY (account_id, thread_id),
+        FOREIGN KEY (account_id, thread_id) REFERENCES threads(account_id, id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_thread_priorities_priority
+        ON thread_priorities(account_id, priority);
+
+      INSERT OR IGNORE INTO settings (key, value) VALUES
+        ('ai_auto_prioritize', 'true');
+    `,
+  },
 ];
 
 /**

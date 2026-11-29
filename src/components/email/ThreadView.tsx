@@ -10,7 +10,8 @@ import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { markThreadRead } from "@/services/emailActions";
 import { getSetting } from "@/services/db/settings";
 import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
-import { VolumeX } from "lucide-react";
+import { VolumeX, Flag, Sparkles } from "lucide-react";
+import { setThreadPriority, clearThreadPriority, ALL_PRIORITIES, PRIORITY_LABELS, isThreadPriority, type ThreadPriority } from "@/services/db/threadPriorities";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
 import { isNoReplyAddress } from "@/utils/noReply";
 import { ThreadSummary } from "./ThreadSummary";
@@ -22,12 +23,13 @@ import { AiTaskExtractDialog } from "@/components/tasks/AiTaskExtractDialog";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { MessageSkeleton } from "@/components/ui/Skeleton";
 import { RawMessageModal } from "./RawMessageModal";
+import { useT, type TFunction } from "@/i18n";
 
 interface ThreadViewProps {
   thread: Thread;
 }
 
-async function handlePopOut(thread: Thread) {
+async function handlePopOut(thread: Thread, t: TFunction) {
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
     const windowLabel = `thread-${thread.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
@@ -42,7 +44,7 @@ async function handlePopOut(thread: Thread) {
 
     const win = new WebviewWindow(windowLabel, {
       url,
-      title: thread.subject ?? "Thread",
+      title: thread.subject ?? t("Thread"),
       width: 800,
       height: 700,
       center: true,
@@ -58,6 +60,7 @@ async function handlePopOut(thread: Thread) {
 }
 
 export function ThreadView({ thread }: ThreadViewProps) {
+  const t = useT();
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const contactSidebarVisible = useUIStore((s) => s.contactSidebarVisible);
   const toggleContactSidebar = useUIStore((s) => s.toggleContactSidebar);
@@ -138,11 +141,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
       mode: "reply",
       to: replyTo ? [replyTo] : [],
       subject: `Re: ${lastMessage.subject ?? ""}`,
-      bodyHtml: buildQuote(lastMessage),
+      bodyHtml: buildQuote(lastMessage, t),
       threadId: lastMessage.thread_id,
       inReplyToMessageId: lastMessage.id,
     });
-  }, [lastMessage, openComposer]);
+  }, [lastMessage, openComposer, t]);
 
   const handleReplyAll = useCallback(() => {
     if (!lastMessage) return;
@@ -161,11 +164,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
       to: Array.from(allRecipients),
       cc: ccList,
       subject: `Re: ${lastMessage.subject ?? ""}`,
-      bodyHtml: buildQuote(lastMessage),
+      bodyHtml: buildQuote(lastMessage, t),
       threadId: lastMessage.thread_id,
       inReplyToMessageId: lastMessage.id,
     });
-  }, [lastMessage, openComposer]);
+  }, [lastMessage, openComposer, t]);
 
   const handleForward = useCallback(() => {
     if (!lastMessage) return;
@@ -173,11 +176,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
       mode: "forward",
       to: [],
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
-      bodyHtml: buildForwardQuote(lastMessage),
+      bodyHtml: buildForwardQuote(lastMessage, t),
       threadId: lastMessage.thread_id,
       inReplyToMessageId: lastMessage.id,
     });
-  }, [lastMessage, openComposer]);
+  }, [lastMessage, openComposer, t]);
 
   const handlePrint = useCallback(() => {
     if (messages.length === 0) return;
@@ -196,15 +199,15 @@ export function ThreadView({ thread }: ThreadViewProps) {
       const date = new Date(msg.date).toLocaleString();
       const from = msg.from_name
         ? `${escapeHtml(msg.from_name)} &lt;${escapeHtml(msg.from_address ?? "")}&gt;`
-        : escapeHtml(msg.from_address ?? "Unknown");
+        : escapeHtml(msg.from_address ?? t("Unknown"));
       const to = escapeHtml(msg.to_addresses ?? "");
       const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
       return `
         <div style="margin-bottom:24px;padding-bottom:16px;border-bottom:1px solid #e5e5e5">
           <div style="margin-bottom:8px;color:#666;font-size:12px">
-            <strong>From:</strong> ${from}<br/>
-            <strong>To:</strong> ${to}<br/>
-            <strong>Date:</strong> ${date}
+            <strong>${t("From:")}</strong> ${from}<br/>
+            <strong>${t("To:")}</strong> ${to}<br/>
+            <strong>${t("Date:")}</strong> ${date}
           </div>
           <div>${body}</div>
         </div>`;
@@ -212,16 +215,16 @@ export function ThreadView({ thread }: ThreadViewProps) {
 
     const safeSubject = escapeHtml(thread.subject ?? "");
     doc.open();
-    doc.write(`<!DOCTYPE html><html><head><title>${safeSubject || "Email"}</title>
+    doc.write(`<!DOCTYPE html><html><head><title>${safeSubject || t("Email")}</title>
       <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;max-width:800px;margin:20px auto;color:#333;font-size:14px}
       h1{font-size:18px;margin-bottom:8px}img{max-width:100%}</style></head>
-      <body><h1>${safeSubject || "(No subject)"}</h1>${messagesHtml}</body></html>`);
+      <body><h1>${safeSubject || t("(No subject)")}</h1>${messagesHtml}</body></html>`);
     doc.close();
 
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     setTimeout(() => document.body.removeChild(iframe), 1000);
-  }, [messages, thread.subject]);
+  }, [messages, thread.subject, t]);
 
   // Message-level keyboard navigation (ArrowUp / ArrowDown)
   const [focusedMsgIdx, setFocusedMsgIdx] = useState(-1);
@@ -350,7 +353,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
 
       const filePath = await save({
         defaultPath: defaultName,
-        filters: [{ name: "Email", extensions: ["eml"] }],
+        filters: [{ name: t("Email"), extensions: ["eml"] }],
       });
       if (filePath) {
         await writeTextFile(filePath, content);
@@ -358,7 +361,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
     } catch (err) {
       console.error("Failed to export thread:", err);
     }
-  }, [messages, thread.subject]);
+  }, [messages, thread.subject, t]);
 
   if (loading) {
     return (
@@ -393,7 +396,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
           onForward={handleForward}
           onPrint={handlePrint}
           onExport={handleExport}
-          onPopOut={() => handlePopOut(thread)}
+          onPopOut={() => handlePopOut(thread, t)}
           onToggleContactSidebar={toggleContactSidebar}
           onToggleTaskSidebar={() => useUIStore.getState().toggleTaskSidebar()}
         />
@@ -401,15 +404,23 @@ export function ThreadView({ thread }: ThreadViewProps) {
         {/* Thread subject */}
         <div className="px-6 py-3 border-b border-border-primary">
           <h1 className="text-lg font-semibold text-text-primary flex items-center gap-2">
-            {thread.subject ?? "(No subject)"}
+            {thread.subject ?? t("(No subject)")}
             {thread.isMuted && (
-              <span className="text-warning shrink-0" title="Muted">
+              <span className="text-warning shrink-0" title={t("Muted")}>
                 <VolumeX size={16} />
               </span>
             )}
           </h1>
-          <div className="text-xs text-text-tertiary mt-1">
-            {messages.length} message{messages.length !== 1 ? "s" : ""} in this thread
+          <div className="text-xs text-text-tertiary mt-1 flex items-center gap-2 flex-wrap">
+            <span>
+              {t(
+                messages.length === 1
+                  ? "1 message in this thread"
+                  : "{count} messages in this thread",
+                { count: messages.length },
+              )}
+            </span>
+            <PriorityChipRow thread={thread} />
           </div>
         </div>
 
@@ -515,17 +526,73 @@ export function ThreadView({ thread }: ThreadViewProps) {
   );
 }
 
-function buildQuote(msg: DbMessage): string {
+function buildQuote(msg: DbMessage, t: TFunction): string {
   const date = new Date(msg.date).toLocaleString();
   const from = msg.from_name
     ? `${escapeHtml(msg.from_name)} &lt;${escapeHtml(msg.from_address ?? "")}&gt;`
-    : escapeHtml(msg.from_address ?? "Unknown");
+    : escapeHtml(msg.from_address ?? t("Unknown"));
   const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
-  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">On ${date}, ${from} wrote:<br>${body}</div>`;
+  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">${t("On {date}, {sender} wrote:", { date, sender: from })}<br>${body}</div>`;
 }
 
-function buildForwardQuote(msg: DbMessage): string {
+const PRIORITY_CHIP_STYLES: Record<ThreadPriority, string> = {
+  urgent: "bg-danger/15 text-danger",
+  action: "bg-warning/15 text-warning",
+  fyi: "bg-bg-tertiary text-text-secondary",
+  low: "bg-bg-tertiary text-text-tertiary",
+};
+
+function PriorityChipRow({ thread }: { thread: Thread }) {
+  const t = useT();
+  const priority = thread.priority ?? null;
+
+  const handlePriorityChange = async (value: string) => {
+    if (value === priority) return;
+    if (value === "auto") {
+      await clearThreadPriority(thread.accountId, thread.id);
+      useThreadStore.getState().updateThread(thread.id, { priority: null, priorityReason: null });
+    } else if (isThreadPriority(value)) {
+      await setThreadPriority(thread.accountId, thread.id, value, true);
+      useThreadStore.getState().updateThread(thread.id, { priority: value });
+    }
+    window.dispatchEvent(new Event("velo-sync-done"));
+  };
+
+  return (
+    <span className="inline-flex items-center gap-1.5 flex-wrap">
+      {priority ? (
+        <span
+          className={`inline-flex items-center gap-1 text-[0.625rem] px-1.5 py-0.5 rounded-full leading-normal ${PRIORITY_CHIP_STYLES[priority]}`}
+        >
+          <Flag size={10} className="fill-current" />
+          {t(PRIORITY_LABELS[priority])}
+        </span>
+      ) : null}
+      {thread.priorityReason && (
+        <span className="inline-flex items-center gap-1 text-[0.625rem] text-text-tertiary truncate max-w-[18rem]">
+          <Sparkles size={10} className="shrink-0 text-accent" />
+          {t(thread.priorityReason)}
+        </span>
+      )}
+      <select
+        value={priority ?? "auto"}
+        onChange={(e) => { void handlePriorityChange(e.target.value); }}
+        title={t("Set Priority")}
+        className="text-[0.625rem] bg-bg-tertiary text-text-tertiary hover:text-text-secondary px-1 py-0.5 rounded border border-border-primary max-w-[7.5rem]"
+      >
+        {priority && <option value="auto">{t("Auto (AI)")}</option>}
+        {ALL_PRIORITIES.map((p) => (
+          <option key={p} value={p}>
+            {t(PRIORITY_LABELS[p])}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+}
+
+function buildForwardQuote(msg: DbMessage, t: TFunction): string {
   const date = new Date(msg.date).toLocaleString();
   const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
-  return `<br><br>---------- Forwarded message ---------<br>From: ${escapeHtml(msg.from_name ?? "")} &lt;${escapeHtml(msg.from_address ?? "")}&gt;<br>Date: ${date}<br>Subject: ${escapeHtml(msg.subject ?? "")}<br>To: ${escapeHtml(msg.to_addresses ?? "")}<br><br>${body}`;
+  return `<br><br>${t("---------- Forwarded message ---------")}<br>${t("From:")} ${escapeHtml(msg.from_name ?? "")} &lt;${escapeHtml(msg.from_address ?? "")}&gt;<br>${t("Date:")} ${date}<br>${t("Subject:")} ${escapeHtml(msg.subject ?? "")}<br>${t("To:")} ${escapeHtml(msg.to_addresses ?? "")}<br><br>${body}`;
 }

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { DbCalendarEvent } from "@/services/db/calendarEvents";
+import { useT } from "@/i18n";
 
 interface DayViewProps {
   currentDate: Date;
@@ -10,6 +11,7 @@ interface DayViewProps {
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
 export function DayView({ currentDate, events, onEventClick }: DayViewProps) {
+  const t = useT();
   const dayStart = new Date(currentDate);
   dayStart.setHours(0, 0, 0, 0);
 
@@ -62,7 +64,7 @@ export function DayView({ currentDate, events, onEventClick }: DayViewProps) {
               onClick={() => onEventClick(e)}
               className="w-full text-left text-xs px-2 py-1.5 rounded bg-accent/10 text-accent hover:bg-accent/20 transition-colors"
             >
-              {e.summary ?? "Event"} · All day
+              {e.summary ?? t("Event")} · {t("All day")}
             </button>
           ))}
         </div>
@@ -76,7 +78,7 @@ export function DayView({ currentDate, events, onEventClick }: DayViewProps) {
             <div key={hour} className="flex border-b border-border-secondary h-14">
               <div className="w-16 shrink-0 px-2 flex items-start justify-end -mt-1.5">
                 <span className="text-[0.625rem] text-text-tertiary">
-                  {hour === 0 ? "" : `${hour % 12 || 12}${hour < 12 ? "am" : "pm"}`}
+                  {hour === 0 ? "" : hour < 12 ? t("{n}am", { n: hour % 12 || 12 }) : t("{n}pm", { n: hour % 12 || 12 })}
                 </span>
               </div>
               <div className="flex-1 relative px-1">
@@ -86,7 +88,7 @@ export function DayView({ currentDate, events, onEventClick }: DayViewProps) {
                     onClick={() => onEventClick(e)}
                     className="w-full text-left text-xs px-2 py-1 rounded bg-accent/15 text-accent truncate hover:bg-accent/25 transition-colors mb-0.5"
                   >
-                    {e.summary ?? "Event"}
+                    {e.summary ?? t("Event")}
                     {e.location && <span className="text-text-tertiary"> · {e.location}</span>}
                   </button>
                 ))}

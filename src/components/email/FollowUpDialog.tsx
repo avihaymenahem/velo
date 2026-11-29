@@ -1,4 +1,5 @@
 import { DateTimePickerDialog } from "@/components/ui/DateTimePickerDialog";
+import { useT } from "@/i18n";
 
 interface FollowUpDialogProps {
   isOpen?: boolean;
@@ -38,16 +39,17 @@ function getFollowUpPresets(): { label: string; timestamp: number }[] {
 }
 
 export function FollowUpDialog({ isOpen = true, onSetReminder, onClose }: FollowUpDialogProps) {
-  const presets = getFollowUpPresets();
+  const t = useT();
+  const presets = getFollowUpPresets().map((p) => ({ ...p, label: t(p.label) }));
 
   return (
     <DateTimePickerDialog
       isOpen={isOpen}
       onClose={onClose}
-      title="Remind me if no reply..."
+      title={t("Remind me if no reply...")}
       presets={presets}
       onSelect={onSetReminder}
-      submitLabel="Set reminder"
+      submitLabel={t("Set reminder")}
     />
   );
 }

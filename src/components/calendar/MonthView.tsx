@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { DbCalendarEvent } from "@/services/db/calendarEvents";
 import { EventCard } from "./EventCard";
+import { useT } from "@/i18n";
 
 interface MonthViewProps {
   currentDate: Date;
@@ -11,6 +12,7 @@ interface MonthViewProps {
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function MonthView({ currentDate, events, onEventClick }: MonthViewProps) {
+  const t = useT();
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
   const firstDay = new Date(year, month, 1);
@@ -44,7 +46,7 @@ export function MonthView({ currentDate, events, onEventClick }: MonthViewProps)
       <div className="grid grid-cols-7 border-b border-border-primary">
         {DAY_NAMES.map((name) => (
           <div key={name} className="px-2 py-2 text-xs font-medium text-text-tertiary text-center">
-            {name}
+            {t(name)}
           </div>
         ))}
       </div>
@@ -79,7 +81,7 @@ export function MonthView({ currentDate, events, onEventClick }: MonthViewProps)
                 ))}
                 {dayEvents.length > 3 && (
                   <div className="text-[0.625rem] text-text-tertiary pl-1">
-                    +{dayEvents.length - 3} more
+                    {t("+{count} more", { count: dayEvents.length - 3 })}
                   </div>
                 )}
               </div>
