@@ -7,6 +7,9 @@ vi.mock("./providerManager", () => ({
     complete: mockComplete,
     testConnection: vi.fn(() => Promise.resolve(true)),
   })),
+  isAiAvailable: vi.fn(() => Promise.resolve(true)),
+  isDecisionAvailable: vi.fn(() => Promise.resolve(false)),
+  getJetDecisionClient: vi.fn(() => Promise.resolve(null)),
 }));
 
 vi.mock("@/services/db/aiCache", () => ({
@@ -14,7 +17,20 @@ vi.mock("@/services/db/aiCache", () => ({
   setAiCache: vi.fn(),
 }));
 
-import { classifyThreadsBySmartLabels, prioritizeThreads, generateDailyDigest } from "./aiService";
+const mockGetSetting = vi.fn((_key: string) => Promise.resolve<string | null>(null));
+
+vi.mock("@/services/db/settings", () => ({
+  getSetting: (key: string) => mockGetSetting(key),
+}));
+
+import {
+  categorizeThreads,
+  classifyThreadsBySmartLabels,
+  prioritizeThreads,
+  generateDailyDigest,
+} from "./aiService";
+import { getJetDecisionClient, isAiAvailable, isDecisionAvailable } from "./providerManager";
+import type { DecisionClient, DecisionQuestion } from "./types";
 
 describe("classifyThreadsBySmartLabels", () => {
   beforeEach(() => {
@@ -204,5 +220,132 @@ describe("generateDailyDigest", () => {
     expect(callArgs.userContent).toContain("news@site.com");
     expect(callArgs.userContent).toContain("Weekly digest");
     expect(callArgs.userContent).toContain("unknown"); // null sender falls back
+  });
+});
+
+describe("Jet decision path", () => {
+  const mockDecide = vi.fn();
+
+  const threads = [
+    { id: "t1", subject: "Your invoice is ready", snippet: "Monthly invoice", fromAddress: "billing@stripe.com" },
+    { id: "t2", subject: "Server outage", snippet: "Prod is down", fromAddress: "ops@work.com" },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetSetting.mockResolvedValue(null);
+    vi.mocked(isDecisionAvailable).mockResolvedValue(true);
+    vi.mocked(isAiAvailable).mockResolvedValue(true);
+    vi.mocked(getJetDecisionClient).mockResolvedValue({
+      decide: mockDecide,
+      testConnection: vi.fn(() => Promise.resolve(true)),
+    } as unknown as DecisionClient);
+  });
+
+  it("classifies one email per request and keeps confident answers", async () => {
+    mockDecide.mockImplementation(async (state: string) => ({
+      answers: {
+        category: {
+          type: "choice",
+          choice: state.includes("stripe") ? "Updates" : "Primary",
+          confidence: 0.9,
+          probabilities: {},
+        },
+      },
+      latencyMs: 100,
+    }));
+
+    const result = await categorizeThreads(threads);
+
+    expect(mockDecide).toHaveBeenCalledTimes(2);
+    expect(result.get("t1")).toBe("Updates");
+    expect(result.get("t2")).toBe("Primary");
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the LLM below the confidence threshold", async () => {
+    mockDecide.mockResolvedValue({
+      answers: { category: { type: "choice", choice: "Promotions", confidence: 0.2, probabilities: {} } },
+      latencyMs: 80,
+    });
+    mockComplete.mockResolvedValueOnce("t1:Updates");
+
+    const result = await categorizeThreads([threads[0]!]);
+
+    expect(result.get("t1")).toBe("Updates");
+    expect(mockComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors a category confidence threshold from settings", async () => {
+    mockGetSetting.mockResolvedValueOnce("0.95");
+    mockDecide.mockResolvedValue({
+      answers: { category: { type: "choice", choice: "Updates", confidence: 0.9, probabilities: {} } },
+      latencyMs: 50,
+    });
+    mockComplete.mockResolvedValueOnce("t1:Promotions");
+
+    const result = await categorizeThreads([threads[0]!]);
+
+    expect(result.get("t1")).toBe("Promotions");
+    expect(mockComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Jet's best guess when no chat provider is configured", async () => {
+    vi.mocked(isAiAvailable).mockResolvedValue(false);
+    mockDecide.mockResolvedValue({
+      answers: { category: { type: "choice", choice: "Promotions", confidence: 0.2, probabilities: {} } },
+      latencyMs: 80,
+    });
+
+    const result = await categorizeThreads([threads[0]!]);
+
+    expect(result.get("t1")).toBe("Promotions");
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the LLM when a decision request fails", async () => {
+    mockDecide.mockRejectedValue(new Error("server down"));
+    mockComplete.mockResolvedValueOnce("t1:Updates");
+
+    const result = await categorizeThreads([threads[0]!]);
+
+    expect(result.get("t1")).toBe("Updates");
+  });
+
+  it("maps priority choice answers with a null reason", async () => {
+    mockDecide.mockResolvedValue({
+      answers: { priority: { type: "choice", choice: "urgent", confidence: 0.88, probabilities: {} } },
+      latencyMs: 90,
+    });
+
+    const result = await prioritizeThreads([threads[1]!]);
+
+    expect(result.get("t2")).toEqual({ priority: "urgent", reason: null });
+  });
+
+  it("uses one declarative noul question per label and applies the threshold", async () => {
+    mockDecide.mockImplementation(async (_state: string, questions: Record<string, DecisionQuestion>) => {
+      const answers: Record<string, { type: "noul"; noul: number }> = {};
+      for (const id of Object.keys(questions)) {
+        answers[id] = { type: "noul", noul: id === "label-jobs" ? 0.8 : 0.2 };
+      }
+      return { answers, latencyMs: 100 };
+    });
+
+    const result = await classifyThreadsBySmartLabels(
+      [threads[0]!],
+      [
+        { labelId: "label-jobs", description: "Job applications" },
+        { labelId: "label-orders", description: "Shopping orders" },
+      ],
+    );
+
+    expect(result.get("t1")).toEqual(["label-jobs"]);
+    expect(mockDecide).toHaveBeenCalledTimes(1);
+    const questions = mockDecide.mock.calls[0]![1] as Record<string, DecisionQuestion>;
+    expect(questions["label-jobs"]).toMatchObject({ type: "noul" });
+    expect((questions["label-jobs"] as { instructions: string }).instructions).toBe(
+      "This email matches the label: Job applications.",
+    );
   });
 });

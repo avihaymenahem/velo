@@ -905,6 +905,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         ],
         relatedSettingsTab: "ai",
       },
+      {
+        id: "local-decision-model",
+        icon: Zap,
+        title: "Local decision model (Jet)",
+        summary: "Sort and prioritize mail on your machine, without the cloud.",
+        description:
+          "For sorting and triage, the app can use a small model that runs entirely on your computer instead of calling a cloud API. It runs in a local Jet server (jet-0.6b) and decides an email's category, priority, and matching smart labels in a single pass — usually in a fraction of a second and with no API cost. When it is not confident about a result, that email falls back to the AI provider you configured, so accuracy does not drop.",
+        tips: [
+          { text: "Turn it on in Settings > AI > Local Decision Model (Jet)." },
+          { text: "Start the local server first: python -m app.main in the jev-style-mlx directory." },
+          { text: "Use Test Connection to confirm the server is reachable." },
+          { text: "Lower the confidence thresholds to trust the local model more; raise them to fall back to cloud AI more often." },
+        ],
+        relatedSettingsTab: "ai",
+      },
     ],
   },
   {

@@ -1,6 +1,6 @@
 import { getSetting, getSecureSetting } from "@/services/db/settings";
 import { AiError } from "./errors";
-import type { AiProvider, AiProviderClient } from "./types";
+import type { AiProvider, AiProviderClient, DecisionClient, DecisionProvider } from "./types";
 import { DEFAULT_MODELS, MODEL_SETTINGS } from "./types";
 import { t } from "@/i18n";
 import { createClaudeProvider, clearClaudeProvider } from "./providers/claudeProvider";
@@ -9,6 +9,7 @@ import { createGeminiProvider, clearGeminiProvider } from "./providers/geminiPro
 import { createOllamaProvider, clearOllamaProvider } from "./providers/ollamaProvider";
 import { createCopilotProvider, clearCopilotProvider } from "./providers/copilotProvider";
 import { createCustomProvider, clearCustomProvider } from "./providers/customProvider";
+import { createJetProvider } from "./providers/jetProvider";
 
 const API_KEY_SETTINGS: Record<Exclude<AiProvider, "ollama">, string> = {
   claude: "claude_api_key",
@@ -19,6 +20,11 @@ const API_KEY_SETTINGS: Record<Exclude<AiProvider, "ollama">, string> = {
 };
 
 let cachedProvider: { name: AiProvider; key: string; client: AiProviderClient } | null = null;
+let cachedJet: { key: string; client: DecisionClient } | null = null;
+let decisionHealth: { checkedAt: number; ok: boolean } | null = null;
+
+/** Re-checking /health on every classification batch would add latency; 15s is enough. */
+const DECISION_HEALTH_TTL_MS = 15_000;
 
 export async function getActiveProviderName(): Promise<AiProvider> {
   const setting = await getSetting("ai_provider");
@@ -121,8 +127,59 @@ export async function isAiAvailable(): Promise<boolean> {
   }
 }
 
+export async function getActiveDecisionProviderName(): Promise<DecisionProvider> {
+  const setting = await getSetting("ai_decision_provider");
+  return setting === "jet" ? "jet" : "none";
+}
+
+/**
+ * Build (or reuse) the local decision client. Returns null when the user has
+ * not opted into the local decision model, so callers can skip it cheaply.
+ */
+export async function getJetDecisionClient(): Promise<DecisionClient | null> {
+  if ((await getActiveDecisionProviderName()) !== "jet") return null;
+
+  const baseUrl = (await getSetting("jet_base_url")) ?? "http://127.0.0.1:10000";
+  const model = (await getSetting("jet_model")) ?? "jet-0.6b";
+  // The local server needs no key by default; allow one for non-loopback hosts.
+  const apiKey = (await getSecureSetting("jet_api_key")) ?? "";
+  const cacheKey = `${baseUrl}|${apiKey}|${model}`;
+
+  if (cachedJet && cachedJet.key === cacheKey) {
+    return cachedJet.client;
+  }
+
+  const client = createJetProvider(baseUrl, apiKey, model);
+  cachedJet = { key: cacheKey, client };
+  return client;
+}
+
+/** True when the local decision model is selected and its /health probe passes. */
+export async function isDecisionAvailable(): Promise<boolean> {
+  try {
+    // Respect the global AI master switch, like isAiAvailable() does.
+    const enabled = await getSetting("ai_enabled");
+    if (enabled === "false") return false;
+    if ((await getActiveDecisionProviderName()) !== "jet") return false;
+
+    const now = Date.now();
+    if (decisionHealth && now - decisionHealth.checkedAt < DECISION_HEALTH_TTL_MS) {
+      return decisionHealth.ok;
+    }
+
+    const client = await getJetDecisionClient();
+    const ok = client ? await client.testConnection() : false;
+    decisionHealth = { checkedAt: Date.now(), ok };
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function clearProviderClients(): void {
   cachedProvider = null;
+  cachedJet = null;
+  decisionHealth = null;
   clearClaudeProvider();
   clearOpenAIProvider();
   clearGeminiProvider();

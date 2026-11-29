@@ -13,6 +13,56 @@ export interface AiProviderClient {
   testConnection(): Promise<boolean>;
 }
 
+/**
+ * Local typed-decision model (jet-0.6b). Unlike chat providers it returns
+ * structured answers (choice / score / noul) from a single forward pass, so
+ * it is kept out of the `AiProvider` union and used only for classification.
+ */
+export type DecisionProvider = "jet" | "none";
+
+export type DecisionQuestion =
+  | { type: "choice"; instructions: string; criteria: Record<string, string> }
+  | { type: "score"; instructions: string; criteria: string[] }
+  | { type: "noul"; instructions: string };
+
+export interface DecisionChoiceAnswer {
+  type: "choice";
+  choice: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+}
+
+export interface DecisionScoreAnswer {
+  type: "score";
+  score: number;
+  confidence: number;
+  probabilities: Record<string, number>;
+  legend?: string[];
+}
+
+export interface DecisionNoulAnswer {
+  type: "noul";
+  noul: number;
+}
+
+export type DecisionAnswer = DecisionChoiceAnswer | DecisionScoreAnswer | DecisionNoulAnswer;
+
+export interface DecisionResult {
+  /** Answers keyed by the question id sent in the request. */
+  answers: Record<string, DecisionAnswer | undefined>;
+  /** Server-reported latency, when available. */
+  latencyMs: number | null;
+}
+
+export interface DecisionClient {
+  decide(
+    state: string,
+    questions: Record<string, DecisionQuestion>,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DecisionResult>;
+  testConnection(): Promise<boolean>;
+}
+
 export const DEFAULT_MODELS: Record<AiProvider, string> = {
   claude: "claude-haiku-4-5-20251001",
   openai: "gpt-4o-mini",

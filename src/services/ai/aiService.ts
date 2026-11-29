@@ -1,7 +1,14 @@
-import { getActiveProvider } from "./providerManager";
+import {
+  getActiveProvider,
+  getJetDecisionClient,
+  isAiAvailable,
+  isDecisionAvailable,
+} from "./providerManager";
 import { getAiCache, setAiCache } from "@/services/db/aiCache";
+import { getSetting } from "@/services/db/settings";
 import { AiError } from "./errors";
 import type { DbMessage } from "@/services/db/messages";
+import type { DecisionClient, DecisionQuestion } from "./types";
 import { t } from "@/i18n";
 import {
   SUMMARIZE_PROMPT,
@@ -175,11 +182,84 @@ export async function askInbox(
   return callAi(ASK_INBOX_PROMPT, userContent);
 }
 
+/**
+ * Local decision model (jet-0.6b) tuning. The 0.6B model is fast but makes
+ * occasional confident-looking mistakes, so results below these thresholds are
+ * sent to the chat provider when one is configured. The instructions below are
+ * declarative on purpose: the `noul` head was trained on statements, not
+ * questions (see the smart-label path).
+ */
+const DEFAULT_JET_CATEGORY_CONFIDENCE = 0.5;
+const DEFAULT_JET_PRIORITY_CONFIDENCE = 0.45;
+const DEFAULT_JET_SMART_LABEL_THRESHOLD = 0.5;
+const JET_STATE_SNIPPET_CHARS = 1200;
+
+interface JetThresholds {
+  category: number;
+  priority: number;
+  smartLabel: number;
+}
+
+function parseThreshold(value: string | null, fallback: number): number {
+  if (value === null || value.trim() === "") return fallback;
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : fallback;
+}
+
+/** Read the user's confidence thresholds once per classification batch. */
+async function getJetThresholds(): Promise<JetThresholds> {
+  const [category, priority, smartLabel] = await Promise.all([
+    getSetting("jet_category_confidence"),
+    getSetting("jet_priority_confidence"),
+    getSetting("jet_smart_label_threshold"),
+  ]);
+  return {
+    category: parseThreshold(category, DEFAULT_JET_CATEGORY_CONFIDENCE),
+    priority: parseThreshold(priority, DEFAULT_JET_PRIORITY_CONFIDENCE),
+    smartLabel: parseThreshold(smartLabel, DEFAULT_JET_SMART_LABEL_THRESHOLD),
+  };
+}
+
+interface JetThreadInput {
+  id: string;
+  subject: string;
+  snippet: string;
+  fromAddress: string;
+}
+
+function formatJetState(thread: JetThreadInput): string {
+  const snippet = (thread.snippet ?? "").slice(0, JET_STATE_SNIPPET_CHARS);
+  return `From: ${thread.fromAddress || "unknown"}\nSubject: ${thread.subject || "(no subject)"}\n\n${snippet}`;
+}
+
+const JET_CATEGORY_QUESTION: DecisionQuestion = {
+  type: "choice",
+  instructions: "Choose the single inbox category that best fits this email.",
+  criteria: {
+    Primary:
+      "Personal correspondence, direct work email, or an important message requiring action",
+    Updates: "Notifications, receipts, order confirmations, or automated account updates",
+    Promotions: "Marketing emails, deals, offers, or advertisements",
+    Social: "Social media notifications or social network updates",
+    Newsletters: "Subscribed newsletters, digests, or blog updates",
+  },
+};
+
+const JET_PRIORITY_QUESTION: DecisionQuestion = {
+  type: "choice",
+  instructions: "Choose how urgently the user needs to handle this email.",
+  criteria: {
+    urgent:
+      "Must be handled today: a direct question awaiting the user's reply, a deadline today or tomorrow, a time-sensitive request, a meeting change today, or an account/security alert",
+    action: "Needs a reply or action within a few days, but not time-critical today",
+    fyi: "Useful to know but needs no reply: status updates, confirmations, announcements",
+    low: "Can be skipped: marketing, newsletters, automated notifications, mass mail with no action",
+  },
+};
+
 const VALID_CATEGORIES = new Set(["Primary", "Updates", "Promotions", "Social", "Newsletters"]);
 
-export async function categorizeThreads(
-  threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
-): Promise<Map<string, string>> {
+async function categorizeThreadsWithLlm(threads: JetThreadInput[]): Promise<Map<string, string>> {
   const input = threads
     .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
     .join("\n");
@@ -205,6 +285,67 @@ export async function categorizeThreads(
   return categories;
 }
 
+async function categorizeThreadsWithJet(
+  client: DecisionClient,
+  threads: JetThreadInput[],
+  confidenceThreshold: number,
+): Promise<Map<string, string>> {
+  const decided = new Map<string, string>();
+  const bestEffort = new Map<string, string>();
+  const needsLlm: JetThreadInput[] = [];
+
+  // The model classifies one email at a time reliably; a shared state across
+  // several emails collapses to the same answer.
+  for (const thread of threads) {
+    try {
+      const { answers } = await client.decide(formatJetState(thread), {
+        category: JET_CATEGORY_QUESTION,
+      });
+      const answer = answers.category;
+      if (answer?.type === "choice" && VALID_CATEGORIES.has(answer.choice)) {
+        if (answer.confidence >= confidenceThreshold) {
+          decided.set(thread.id, answer.choice);
+        } else {
+          bestEffort.set(thread.id, answer.choice);
+          needsLlm.push(thread);
+        }
+      } else {
+        needsLlm.push(thread);
+      }
+    } catch {
+      needsLlm.push(thread);
+    }
+  }
+
+  if (needsLlm.length > 0) {
+    if (await isAiAvailable()) {
+      const fallback = await categorizeThreadsWithLlm(needsLlm);
+      for (const [id, category] of fallback) {
+        decided.set(id, category);
+      }
+    } else {
+      // Jet is the only configured backend: keep its best guess.
+      for (const thread of needsLlm) {
+        const guess = bestEffort.get(thread.id);
+        if (guess) decided.set(thread.id, guess);
+      }
+    }
+  }
+
+  return decided;
+}
+
+export async function categorizeThreads(threads: JetThreadInput[]): Promise<Map<string, string>> {
+  if (threads.length > 0 && (await isDecisionAvailable())) {
+    const client = await getJetDecisionClient();
+    if (client) {
+      const thresholds = await getJetThresholds();
+      return categorizeThreadsWithJet(client, threads, thresholds.category);
+    }
+  }
+  return categorizeThreadsWithLlm(threads);
+}
+
 const VALID_PRIORITIES = new Set(["urgent", "action", "fyi", "low"]);
 
 /**
@@ -212,8 +353,8 @@ const VALID_PRIORITIES = new Set(["urgent", "action", "fyi", "low"]);
  * filtered out by the caller. Returns a map of thread ID -> {priority, reason},
  * validating thread IDs and priority levels against the input.
  */
-export async function prioritizeThreads(
-  threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
+async function prioritizeThreadsWithLlm(
+  threads: JetThreadInput[],
 ): Promise<Map<string, { priority: string; reason: string | null }>> {
   const input = threads
     .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
@@ -243,6 +384,68 @@ export async function prioritizeThreads(
   return priorities;
 }
 
+async function prioritizeThreadsWithJet(
+  client: DecisionClient,
+  threads: JetThreadInput[],
+  confidenceThreshold: number,
+): Promise<Map<string, { priority: string; reason: string | null }>> {
+  const decided = new Map<string, { priority: string; reason: string | null }>();
+  const bestEffort = new Map<string, { priority: string; reason: string | null }>();
+  const needsLlm: JetThreadInput[] = [];
+
+  for (const thread of threads) {
+    try {
+      const { answers } = await client.decide(formatJetState(thread), {
+        priority: JET_PRIORITY_QUESTION,
+      });
+      const answer = answers.priority;
+      if (answer?.type === "choice" && VALID_PRIORITIES.has(answer.choice)) {
+        // Jet returns a decision, not prose, so there is no reason string.
+        const entry = { priority: answer.choice, reason: null };
+        if (answer.confidence >= confidenceThreshold) {
+          decided.set(thread.id, entry);
+        } else {
+          bestEffort.set(thread.id, entry);
+          needsLlm.push(thread);
+        }
+      } else {
+        needsLlm.push(thread);
+      }
+    } catch {
+      needsLlm.push(thread);
+    }
+  }
+
+  if (needsLlm.length > 0) {
+    if (await isAiAvailable()) {
+      const fallback = await prioritizeThreadsWithLlm(needsLlm);
+      for (const [id, result] of fallback) {
+        decided.set(id, result);
+      }
+    } else {
+      for (const thread of needsLlm) {
+        const guess = bestEffort.get(thread.id);
+        if (guess) decided.set(thread.id, guess);
+      }
+    }
+  }
+
+  return decided;
+}
+
+export async function prioritizeThreads(
+  threads: JetThreadInput[],
+): Promise<Map<string, { priority: string; reason: string | null }>> {
+  if (threads.length > 0 && (await isDecisionAvailable())) {
+    const client = await getJetDecisionClient();
+    if (client) {
+      const thresholds = await getJetThresholds();
+      return prioritizeThreadsWithJet(client, threads, thresholds.priority);
+    }
+  }
+  return prioritizeThreadsWithLlm(threads);
+}
+
 /**
  * Generate a one-paragraph digest over today's low-priority emails so the
  * user can skip reading them individually.
@@ -260,8 +463,8 @@ export async function generateDailyDigest(
   return callAi(DIGEST_PROMPT, input);
 }
 
-export async function classifyThreadsBySmartLabels(
-  threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
+async function classifyThreadsWithLlm(
+  threads: JetThreadInput[],
   labelRules: { labelId: string; description: string }[],
 ): Promise<Map<string, string[]>> {
   const labelDefs = labelRules
@@ -300,6 +503,71 @@ export async function classifyThreadsBySmartLabels(
   }
 
   return assignments;
+}
+
+async function classifyThreadsWithJet(
+  client: DecisionClient,
+  threads: JetThreadInput[],
+  labelRules: { labelId: string; description: string }[],
+  matchThreshold: number,
+): Promise<Map<string, string[]>> {
+  const assignments = new Map<string, string[]>();
+  const failed: JetThreadInput[] = [];
+
+  for (const thread of threads) {
+    // One request per email, one noul question per label. Statements, not
+    // questions: the noul head was trained on declarative instructions.
+    const questions: Record<string, DecisionQuestion> = {};
+    for (const rule of labelRules) {
+      questions[rule.labelId] = {
+        type: "noul",
+        instructions: `This email matches the label: ${rule.description}.`,
+      };
+    }
+
+    try {
+      const { answers } = await client.decide(formatJetState(thread), questions);
+      const matched: string[] = [];
+      for (const rule of labelRules) {
+        const answer = answers[rule.labelId];
+        if (answer?.type === "noul" && answer.noul >= matchThreshold) {
+          matched.push(rule.labelId);
+        }
+      }
+      if (matched.length > 0) {
+        assignments.set(thread.id, matched);
+      }
+    } catch {
+      failed.push(thread);
+    }
+  }
+
+  if (failed.length > 0 && (await isAiAvailable())) {
+    const fallback = await classifyThreadsWithLlm(failed, labelRules);
+    for (const [id, labelIds] of fallback) {
+      assignments.set(id, labelIds);
+    }
+  }
+
+  return assignments;
+}
+
+export async function classifyThreadsBySmartLabels(
+  threads: JetThreadInput[],
+  labelRules: { labelId: string; description: string }[],
+): Promise<Map<string, string[]>> {
+  // The decision API accepts at most 64 questions per request, one per label.
+  const jetCanHandle =
+    threads.length > 0 && labelRules.length > 0 && labelRules.length <= 60;
+
+  if (jetCanHandle && (await isDecisionAvailable())) {
+    const client = await getJetDecisionClient();
+    if (client) {
+      const thresholds = await getJetThresholds();
+      return classifyThreadsWithJet(client, threads, labelRules, thresholds.smartLabel);
+    }
+  }
+  return classifyThreadsWithLlm(threads, labelRules);
 }
 
 export async function extractTaskFromThread(

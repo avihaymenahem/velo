@@ -1,4 +1,4 @@
-import { isAiAvailable } from "./providerManager";
+import { isAiAvailable, isDecisionAvailable } from "./providerManager";
 import { categorizeThreads } from "./aiService";
 import { getSetting } from "@/services/db/settings";
 import {
@@ -9,9 +9,9 @@ import {
 
 export async function categorizeNewThreads(accountId: string): Promise<void> {
   try {
-    // Check if AI and auto-categorize are enabled
-    const aiAvail = await isAiAvailable();
-    if (!aiAvail) return;
+    // Check if AI (chat or local decision model) and auto-categorize are enabled
+    const available = (await isAiAvailable()) || (await isDecisionAvailable());
+    if (!available) return;
 
     const autoCat = await getSetting("ai_auto_categorize");
     if (autoCat === "false") return;

@@ -141,6 +141,16 @@ export function SettingsPage() {
   const [aiTestResult, setAiTestResult] = useState<"success" | "fail" | null>(null);
   const [aiAutoDraftEnabled, setAiAutoDraftEnabled] = useState(true);
   const [aiWritingStyleEnabled, setAiWritingStyleEnabled] = useState(true);
+  const [jetEnabled, setJetEnabled] = useState(false);
+  const [jetBaseUrl, setJetBaseUrl] = useState("http://127.0.0.1:10000");
+  const [jetModel, setJetModel] = useState("jet-0.6b");
+  const [jetApiKey, setJetApiKey] = useState("");
+  const [jetKeySaved, setJetKeySaved] = useState(false);
+  const [jetTesting, setJetTesting] = useState(false);
+  const [jetTestResult, setJetTestResult] = useState<"success" | "fail" | null>(null);
+  const [jetCategoryConfidence, setJetCategoryConfidence] = useState("0.50");
+  const [jetPriorityConfidence, setJetPriorityConfidence] = useState("0.45");
+  const [jetSmartLabelThreshold, setJetSmartLabelThreshold] = useState("0.50");
   const [styleAnalyzing, setStyleAnalyzing] = useState(false);
   const [styleAnalyzeDone, setStyleAnalyzeDone] = useState(false);
   const [cacheMaxMb, setCacheMaxMb] = useState("500");
@@ -273,6 +283,21 @@ export function SettingsPage() {
       setAiAutoDraftEnabled(aiDraft !== "false");
       const aiStyle = await getSetting("ai_writing_style_enabled");
       setAiWritingStyleEnabled(aiStyle !== "false");
+
+      // Load local decision model (Jet) settings
+      const decisionProvider = await getSetting("ai_decision_provider");
+      setJetEnabled(decisionProvider === "jet");
+      const jetUrlVal = await getSetting("jet_base_url");
+      if (jetUrlVal) setJetBaseUrl(jetUrlVal);
+      const jetModelVal = await getSetting("jet_model");
+      if (jetModelVal) setJetModel(jetModelVal);
+      setJetApiKey((await getSecureSetting("jet_api_key")) ?? "");
+      const jetCatVal = await getSetting("jet_category_confidence");
+      if (jetCatVal) setJetCategoryConfidence(jetCatVal);
+      const jetPriVal = await getSetting("jet_priority_confidence");
+      if (jetPriVal) setJetPriorityConfidence(jetPriVal);
+      const jetLabelVal = await getSetting("jet_smart_label_threshold");
+      if (jetLabelVal) setJetSmartLabelThreshold(jetLabelVal);
 
       // Load auto-archive categories
       const autoArchive = await getSetting("auto_archive_categories");
@@ -1586,6 +1611,153 @@ export function SettingsPage() {
                       </div>
                     </Section>
                   )}
+
+                  <Section title={t("Local Decision Model (Jet)")}>
+                    <p className="text-xs text-text-tertiary mb-3">
+                      {t("Use a small local model to categorize, prioritize and label incoming mail. It is much faster and cheaper than a cloud model; low-confidence results fall back to the AI provider above.")}
+                    </p>
+                    <ToggleRow
+                      label={t("Use local decision model")}
+                      description={t("Classify emails on this machine through the local Jet server")}
+                      checked={jetEnabled}
+                      onToggle={async () => {
+                        const next = !jetEnabled;
+                        setJetEnabled(next);
+                        setJetTestResult(null);
+                        await setSetting("ai_decision_provider", next ? "jet" : "none");
+                        const { clearProviderClients } = await import("@/services/ai/providerManager");
+                        clearProviderClients();
+                      }}
+                    />
+                    {jetEnabled && (
+                      <div className="space-y-3 mt-3">
+                        <TextField
+                          label={t("Server URL")}
+                          size="md"
+                          value={jetBaseUrl}
+                          onChange={(e) => setJetBaseUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:10000"
+                        />
+                        <TextField
+                          label={t("API Key (optional for local servers)")}
+                          size="md"
+                          type="password"
+                          value={jetApiKey}
+                          onChange={(e) => setJetApiKey(e.target.value)}
+                          placeholder="(not required)"
+                        />
+                        <TextField
+                          label={t("Model Name")}
+                          size="md"
+                          value={jetModel}
+                          onChange={(e) => setJetModel(e.target.value)}
+                          placeholder="jet-0.6b"
+                        />
+                        <div className="grid grid-cols-3 gap-2">
+                          <TextField
+                            label={t("Category confidence")}
+                            size="md"
+                            type="number"
+                            value={jetCategoryConfidence}
+                            onChange={(e) => setJetCategoryConfidence(e.target.value)}
+                            placeholder="0.50"
+                          />
+                          <TextField
+                            label={t("Priority confidence")}
+                            size="md"
+                            type="number"
+                            value={jetPriorityConfidence}
+                            onChange={(e) => setJetPriorityConfidence(e.target.value)}
+                            placeholder="0.45"
+                          />
+                          <TextField
+                            label={t("Label threshold")}
+                            size="md"
+                            type="number"
+                            value={jetSmartLabelThreshold}
+                            onChange={(e) => setJetSmartLabelThreshold(e.target.value)}
+                            placeholder="0.50"
+                          />
+                        </div>
+                        <p className="text-xs text-text-tertiary">
+                          {t("Results below these confidence scores fall back to the AI provider. Lower values trust the local model more; higher values fall back more often.")}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="primary"
+                            size="md"
+                            onClick={async () => {
+                              await setSetting("jet_base_url", jetBaseUrl.trim());
+                              await setSetting("jet_model", jetModel.trim());
+                              const clampThreshold = (value: string, fallback: number): number => {
+                                const parsed = Number.parseFloat(value);
+                                return Number.isFinite(parsed)
+                                  ? Math.min(1, Math.max(0, parsed))
+                                  : fallback;
+                              };
+                              await setSetting(
+                                "jet_category_confidence",
+                                String(clampThreshold(jetCategoryConfidence, 0.5)),
+                              );
+                              await setSetting(
+                                "jet_priority_confidence",
+                                String(clampThreshold(jetPriorityConfidence, 0.45)),
+                              );
+                              await setSetting(
+                                "jet_smart_label_threshold",
+                                String(clampThreshold(jetSmartLabelThreshold, 0.5)),
+                              );
+                              const trimmedKey = jetApiKey.trim();
+                              if (trimmedKey) {
+                                await setSecureSetting("jet_api_key", trimmedKey);
+                              }
+                              const { clearProviderClients } = await import("@/services/ai/providerManager");
+                              clearProviderClients();
+                              setJetKeySaved(true);
+                              setTimeout(() => setJetKeySaved(false), 2000);
+                            }}
+                            disabled={!jetBaseUrl.trim() || !jetModel.trim()}
+                          >
+                            {jetKeySaved ? t("Saved!") : t("Save")}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="md"
+                            onClick={async () => {
+                              setJetTesting(true);
+                              setJetTestResult(null);
+                              try {
+                                const { createJetProvider } = await import("@/services/ai/providers/jetProvider");
+                                const ok = await createJetProvider(
+                                  jetBaseUrl.trim(),
+                                  jetApiKey.trim(),
+                                  jetModel.trim(),
+                                ).testConnection();
+                                setJetTestResult(ok ? "success" : "fail");
+                              } catch {
+                                setJetTestResult("fail");
+                              } finally {
+                                setJetTesting(false);
+                              }
+                            }}
+                            disabled={!jetBaseUrl.trim() || jetTesting}
+                            className="bg-bg-tertiary text-text-primary border border-border-primary"
+                          >
+                            {jetTesting ? t("Testing...") : t("Test Connection")}
+                          </Button>
+                          {jetTestResult === "success" && (
+                            <span className="text-xs text-success">{t("Connected!")}</span>
+                          )}
+                          {jetTestResult === "fail" && (
+                            <span className="text-xs text-danger">{t("Connection failed")}</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-text-tertiary">
+                          {t("The server must be running locally (python -m app.main in the jev-style-mlx directory).")}
+                        </p>
+                      </div>
+                    )}
+                  </Section>
 
                   <Section title={t("Features")}>
                     <ToggleRow

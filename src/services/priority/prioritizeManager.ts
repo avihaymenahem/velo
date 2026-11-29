@@ -1,4 +1,4 @@
-import { isAiAvailable } from "@/services/ai/providerManager";
+import { isAiAvailable, isDecisionAvailable } from "@/services/ai/providerManager";
 import { prioritizeThreads, generateDailyDigest } from "@/services/ai/aiService";
 import { getSetting } from "@/services/db/settings";
 import { getAiCache, setAiCache } from "@/services/db/aiCache";
@@ -66,7 +66,7 @@ export async function prioritizeNewThreads(accountId: string): Promise<void> {
     }
 
     // AI pass for threads the rules couldn't decide
-    if (aiCandidates.length > 0 && (await isAiAvailable())) {
+    if (aiCandidates.length > 0 && ((await isAiAvailable()) || (await isDecisionAvailable()))) {
       const aiResults = await prioritizeThreads(aiCandidates);
       const converted = new Map<string, { priority: ThreadPriority; reason?: string | null }>();
       for (const [threadId, r] of aiResults) {

@@ -7,6 +7,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 
 mod commands;
+mod db;
 mod imap;
 mod oauth;
 mod smtp;
@@ -77,7 +78,6 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -93,6 +93,13 @@ pub fn run() {
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,
+            db::db_select,
+            db::db_execute,
+            db::db_transaction_begin,
+            db::db_transaction_execute,
+            db::db_transaction_select,
+            db::db_transaction_commit,
+            db::db_transaction_rollback,
             commands::imap_test_connection,
             commands::imap_list_folders,
             commands::imap_fetch_messages,
@@ -127,6 +134,10 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // Initialise the SQLite writer/reader pools (single-writer WAL).
+            let db_state = db::init(app.handle())?;
+            app.manage(db_state);
 
             #[cfg(not(target_os = "linux"))]
             {

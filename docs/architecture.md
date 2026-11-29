@@ -82,8 +82,9 @@ velo/
 │   │   ├── imap/             # IMAP sync, folder mapper, auto-discovery,
 │   │   │                     # config builder, Tauri command wrappers
 │   │   ├── threading/        # JWZ threading engine for IMAP conversations
-│   │   ├── ai/               # AI service, providers (incl. custom OpenAI-compatible),
-│   │   │                     # categorization, prioritization, Ask Inbox,
+│   │   ├── ai/               # AI service, providers (incl. custom OpenAI-compatible
+│   │   │                     # and local Jet decision provider), categorization,
+│   │   │                     # prioritization, Ask Inbox,
 │   │   │                     # writing style analysis, auto-drafts, task extraction
 │   │   ├── google/           # Google Calendar API
 │   │   ├── composer/         # Draft auto-save
@@ -155,7 +156,7 @@ All business logic lives in `src/services/` as plain async functions (except `Gm
 | `gmail/` | Gmail client, token management, sync engine |
 | `imap/` | IMAP sync, folder-to-label mapping, auto-discovery + Chinese provider quick-pick presets (`providerPresets`), login error hints (`errorHints.ts`), Tauri command wrappers |
 | `threading/` | JWZ threading algorithm for IMAP message grouping |
-| `ai/` | AI service with built-in providers plus custom OpenAI-compatible provider (selectable models; magpie-gateway preset with model-list fetching), categorization, prioritization, daily digest, Ask Inbox, writing style analysis, auto-drafts, task extraction |
+| `ai/` | AI service with built-in providers plus custom OpenAI-compatible provider (selectable models; magpie-gateway preset with model-list fetching) and a separate local Jet decision provider (`jet-0.6b`) for fast categorization, priority triage and smart-label matching with cloud fallback, daily digest, Ask Inbox, writing style analysis, auto-drafts, task extraction |
 | `google/` | Google Calendar API |
 | `composer/` | Draft auto-save (3s debounce) |
 | `search/` | Gmail-style query parser, SQL builder |

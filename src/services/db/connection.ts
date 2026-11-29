@@ -1,10 +1,57 @@
-import Database from "@tauri-apps/plugin-sql";
+import { invoke } from "@tauri-apps/api/core";
 
-let db: Database | null = null;
+export interface ExecuteResult {
+  rowsAffected: number;
+  lastInsertId: number;
+}
 
-export async function getDb(): Promise<Database> {
+/**
+ * The minimal database surface the rest of the app relies on. Matches the old
+ * `@tauri-apps/plugin-sql` `Database` API (`execute` / `select`) so call sites
+ * need no changes, but is backed by our own Rust command layer (see
+ * `src-tauri/src/db.rs`) with a single-writer WAL pool and real transactions.
+ */
+export interface SqlDatabase {
+  execute(sql: string, params?: unknown[]): Promise<ExecuteResult>;
+  select<T = unknown>(sql: string, params?: unknown[]): Promise<T>;
+}
+
+class VeloDb implements SqlDatabase {
+  execute(sql: string, params: unknown[] = []): Promise<ExecuteResult> {
+    return invoke<ExecuteResult>("db_execute", { query: sql, params });
+  }
+
+  select<T = unknown>(sql: string, params: unknown[] = []): Promise<T> {
+    return invoke<T>("db_select", { query: sql, params });
+  }
+}
+
+/** Handle to a pinned write transaction, routed through `db_transaction_*`. */
+class TxDb implements SqlDatabase {
+  constructor(private readonly txId: number) {}
+
+  execute(sql: string, params: unknown[] = []): Promise<ExecuteResult> {
+    return invoke<ExecuteResult>("db_transaction_execute", {
+      txId: this.txId,
+      query: sql,
+      params,
+    });
+  }
+
+  select<T = unknown>(sql: string, params: unknown[] = []): Promise<T> {
+    return invoke<T>("db_transaction_select", {
+      txId: this.txId,
+      query: sql,
+      params,
+    });
+  }
+}
+
+let db: VeloDb | null = null;
+
+export async function getDb(): Promise<VeloDb> {
   if (!db) {
-    db = await Database.load("sqlite:velo.db");
+    db = new VeloDb();
   }
   return db;
 }
@@ -38,16 +85,15 @@ export function buildDynamicUpdate(
 }
 
 /**
- * Simple async mutex to prevent concurrent SQLite transactions.
- * SQLite only supports one writer at a time; overlapping BEGIN/COMMIT/ROLLBACK
- * on the same connection causes "cannot start a transaction within a transaction"
- * or "database is locked" errors.
+ * JS-side mutex serialising transactions. The Rust layer already has a single
+ * writer connection, but queuing here keeps BEGIN/COMMIT pairs strictly
+ * sequential and avoids needless contention on the writer pool.
  */
 let txQueue: Promise<void> = Promise.resolve();
 
-export async function withTransaction(fn: (db: Database) => Promise<void>): Promise<void> {
-  // Queue this transaction behind any currently-running one.
-  // This serialises all transactions without blocking non-transactional reads.
+export async function withTransaction(
+  fn: (db: SqlDatabase) => Promise<void>,
+): Promise<void> {
   const prev = txQueue;
   let resolve!: () => void;
   txQueue = new Promise<void>((r) => {
@@ -60,19 +106,18 @@ export async function withTransaction(fn: (db: Database) => Promise<void>): Prom
     // previous transaction errored — that's fine, we can still proceed
   }
 
-  const database = await getDb();
   try {
-    await database.execute("BEGIN TRANSACTION", []);
+    const txId = await invoke<number>("db_transaction_begin");
     try {
-      await fn(database);
-      await database.execute("COMMIT", []);
+      await fn(new TxDb(txId));
+      await invoke("db_transaction_commit", { txId });
     } catch (err) {
-      // SQLite may auto-rollback on certain errors — guard against
-      // "cannot rollback - no transaction is active"
+      // The Rust side may have already rolled back (e.g. idle timeout); a
+      // failing ROLLBACK is safe to ignore.
       try {
-        await database.execute("ROLLBACK", []);
+        await invoke("db_transaction_rollback", { txId });
       } catch {
-        // ROLLBACK failed (already rolled back) — safe to ignore
+        /* already rolled back */
       }
       throw err;
     }
