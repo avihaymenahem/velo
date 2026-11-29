@@ -1,4 +1,10 @@
-import type { ImapConfig, ImapMessage, DeltaCheckRequest, DeltaCheckResult } from "./tauriCommands";
+import type {
+  ImapConfig,
+  ImapFolder,
+  ImapMessage,
+  DeltaCheckRequest,
+  DeltaCheckResult,
+} from "./tauriCommands";
 import {
   imapListFolders,
   imapGetFolderStatus,
@@ -53,7 +59,43 @@ const CIRCUIT_BREAKER_DELAY_MS = 15_000;
 /** After this many consecutive failures, skip remaining folders entirely. */
 const CIRCUIT_BREAKER_MAX_FAILURES = 5;
 /** Delay (ms) between folder syncs during initial sync to avoid connection bursts. */
-const INTER_FOLDER_DELAY_MS = 1_000;
+const INTER_FOLDER_DELAY_MS = 250;
+
+// ---------------------------------------------------------------------------
+// Folder list cache
+// ---------------------------------------------------------------------------
+
+/**
+ * Delta sync runs every 60s but folder structure changes rarely. Within this
+ * TTL, the delta tick skips the LIST+STATUS round-trip (and the folder→label
+ * DB sync) entirely and relies on the cached folder list.
+ */
+const FOLDER_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const folderListCache = new Map<string, { folders: ImapFolder[]; fetchedAt: number }>();
+
+/** Get cached folders for an account, or null when missing/stale. */
+function getCachedFolders(accountId: string): ImapFolder[] | null {
+  const cached = folderListCache.get(accountId);
+  if (cached && Date.now() - cached.fetchedAt < FOLDER_LIST_CACHE_TTL_MS) {
+    return cached.folders;
+  }
+  return null;
+}
+
+/** Store a freshly fetched folder list in the cache. */
+export function setCachedFolders(accountId: string, folders: ImapFolder[]): void {
+  folderListCache.set(accountId, { folders, fetchedAt: Date.now() });
+}
+
+/** Drop cached folder lists (one account, or all when omitted). */
+export function invalidateFolderListCache(accountId?: string): void {
+  if (accountId) {
+    folderListCache.delete(accountId);
+  } else {
+    folderListCache.clear();
+  }
+}
 
 export function isConnectionError(err: unknown): boolean {
   const msg = String(err).toLowerCase();
@@ -402,6 +444,7 @@ export async function imapInitialSync(
   // Phase 1: List and sync folders
   onProgress?.({ phase: "folders", current: 0, total: 1 });
   const allFolders = await imapListFolders(config);
+  setCachedFolders(accountId, allFolders);
   const syncableFolders = getSyncableFolders(allFolders);
   await syncFoldersToLabels(accountId, syncableFolders);
   console.log(`[imapSync] Initial sync for account ${accountId}: ${syncableFolders.length} syncable folders`);
@@ -835,10 +878,20 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
   // Get all folders we've synced before
   const syncStates = await getAllFolderSyncStates(accountId);
 
-  // Also check for any new folders
-  const allFolders = await imapListFolders(config);
-  const syncableFolders = getSyncableFolders(allFolders);
-  await syncFoldersToLabels(accountId, syncableFolders);
+  // Also check for any new folders. Folder structure changes rarely, so
+  // within the cache TTL we skip the LIST+STATUS round-trip and the
+  // folder→label DB sync; imapDeltaCheck still reports new mail in the
+  // already-known folders.
+  let syncableFolders;
+  const cachedFolders = getCachedFolders(accountId);
+  if (cachedFolders) {
+    syncableFolders = getSyncableFolders(cachedFolders);
+  } else {
+    const allFolders = await imapListFolders(config);
+    setCachedFolders(accountId, allFolders);
+    syncableFolders = getSyncableFolders(allFolders);
+    await syncFoldersToLabels(accountId, syncableFolders);
+  }
 
   const syncStateMap = new Map(syncStates.map((s) => [s.folder_path, s]));
 

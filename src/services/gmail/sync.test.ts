@@ -20,6 +20,9 @@ vi.mock("../db/accounts", () => ({
 vi.mock("../db/settings", () => ({
   getSetting: vi.fn().mockResolvedValue(null),
 }));
+vi.mock("../db/connection", () => ({
+  withTransaction: (fn: () => Promise<void>) => fn(),
+}));
 vi.mock("../db/threadCategories", () => ({
   getThreadCategoryWithManual: vi.fn().mockResolvedValue(null),
   setThreadCategory: vi.fn(),

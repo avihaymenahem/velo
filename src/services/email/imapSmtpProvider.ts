@@ -1,7 +1,12 @@
 import type { EmailProvider, EmailFolder, SyncResult } from "./types";
 import type { ParsedMessage } from "../gmail/messageParser";
 import { buildImapConfig, buildSmtpConfig } from "../imap/imapConfigBuilder";
-import { imapInitialSync, imapDeltaSync, imapMessageToParsedMessage } from "../imap/imapSync";
+import {
+  imapInitialSync,
+  imapDeltaSync,
+  imapMessageToParsedMessage,
+  setCachedFolders,
+} from "../imap/imapSync";
 import { mapFolderToLabel, getSyncableFolders } from "../imap/folderMapper";
 import {
   imapListFolders,
@@ -159,6 +164,8 @@ export class ImapSmtpProvider implements EmailProvider {
   async listFolders(): Promise<EmailFolder[]> {
     const config = await this.getImapConfig();
     const imapFolders = await imapListFolders(config);
+    // Keep the delta-sync folder cache coherent with this fresh listing.
+    setCachedFolders(this.accountId, imapFolders);
     const syncable = getSyncableFolders(imapFolders);
 
     return syncable.map((f) => {

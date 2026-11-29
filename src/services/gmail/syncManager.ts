@@ -270,9 +270,10 @@ async function runSync(accountIds: string[]): Promise<void> {
 
   syncPromise = (async () => {
     try {
-      for (const id of accountIds) {
-        await syncAccountInternal(id);
-      }
+      // Sync accounts in parallel — a slow account no longer delays the
+      // others. Per-account errors are caught inside syncAccountInternal,
+      // so one failure never rejects this Promise.all.
+      await Promise.all(accountIds.map((id) => syncAccountInternal(id)));
     } finally {
       syncPromise = null;
     }

@@ -54,7 +54,7 @@ export async function getRecentRuleCategorizedThreadIds(
      INNER JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
        AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
-     WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND tc.is_manual = 0
+     WHERE t.account_id = $1 AND tl.label_id = 'INBOX' AND tc.is_manual = 0 AND tc.ai_processed = 0
      ORDER BY t.last_message_at DESC
      LIMIT $2`,
     [accountId, limit],
@@ -92,10 +92,10 @@ export async function setThreadCategory(
 ): Promise<void> {
   const db = await getDb();
   await db.execute(
-    `INSERT INTO thread_categories (account_id, thread_id, category, is_manual)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO thread_categories (account_id, thread_id, category, is_manual, ai_processed)
+     VALUES ($1, $2, $3, $4, 0)
      ON CONFLICT(account_id, thread_id) DO UPDATE SET
-       category = $3, is_manual = $4`,
+       category = $3, is_manual = $4, ai_processed = 0`,
     [accountId, threadId, category, isManual ? 1 : 0],
   );
 }
@@ -108,12 +108,35 @@ export async function setThreadCategoriesBatch(
   for (const [threadId, category] of categories) {
     // Respect manual overrides — don't overwrite if is_manual = 1
     await db.execute(
-      `INSERT INTO thread_categories (account_id, thread_id, category, is_manual)
-       VALUES ($1, $2, $3, 0)
+      `INSERT INTO thread_categories (account_id, thread_id, category, is_manual, ai_processed)
+       VALUES ($1, $2, $3, 0, 1)
        ON CONFLICT(account_id, thread_id) DO UPDATE SET
-         category = $3
+         category = $3, ai_processed = 1
        WHERE is_manual = 0`,
       [accountId, threadId, category],
+    );
+  }
+}
+
+/**
+ * Mark threads as already refined by the AI categorizer so the post-sync
+ * pass drains instead of re-sending the same threads to the LLM every tick.
+ * Never touches manual rows.
+ */
+export async function markThreadsAiProcessed(
+  accountId: string,
+  threadIds: string[],
+): Promise<void> {
+  if (threadIds.length === 0) return;
+  const db = await getDb();
+  const batchSize = 100;
+  for (let i = 0; i < threadIds.length; i += batchSize) {
+    const batch = threadIds.slice(i, i + batchSize);
+    const placeholders = batch.map((_, idx) => `$${idx + 2}`).join(",");
+    await db.execute(
+      `UPDATE thread_categories SET ai_processed = 1
+       WHERE account_id = $1 AND thread_id IN (${placeholders}) AND is_manual = 0`,
+      [accountId, ...batch],
     );
   }
 }

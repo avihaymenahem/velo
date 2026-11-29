@@ -798,6 +798,19 @@ const MIGRATIONS = [
         ('ai_auto_prioritize', 'true');
     `,
   },
+  {
+    version: 25,
+    description: "Track AI-processed threads so auto-categorization drains",
+    sql: `
+      -- Threads already refined by the AI categorizer. Without this marker,
+      -- the post-sync AI pass re-sends the same recent inbox threads to the
+      -- LLM on every sync tick, forever.
+      ALTER TABLE thread_categories ADD COLUMN ai_processed INTEGER NOT NULL DEFAULT 0;
+
+      CREATE INDEX IF NOT EXISTS idx_thread_categories_pending
+        ON thread_categories(account_id) WHERE ai_processed = 0 AND is_manual = 0;
+    `,
+  },
 ];
 
 /**

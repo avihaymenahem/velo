@@ -15,6 +15,7 @@ vi.mock("../imap/imapSync", () => ({
   imapInitialSync: vi.fn(),
   imapDeltaSync: vi.fn(),
   imapMessageToParsedMessage: vi.fn(),
+  setCachedFolders: vi.fn(),
 }));
 
 vi.mock("../imap/folderMapper", () => ({

@@ -4,6 +4,8 @@ export interface AiCompletionRequest {
   systemPrompt: string;
   userContent: string;
   maxTokens?: number;
+  /** Aborts the underlying request — used to enforce a global timeout. */
+  signal?: AbortSignal;
 }
 
 export interface AiProviderClient {

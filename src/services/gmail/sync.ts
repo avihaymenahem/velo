@@ -5,6 +5,7 @@ import { upsertThread, setThreadLabels } from "../db/threads";
 import { upsertMessage } from "../db/messages";
 import { upsertAttachment } from "../db/attachments";
 import { updateAccountSyncState } from "../db/accounts";
+import { withTransaction } from "../db/connection";
 import { shouldNotifyForMessage, queueNewEmailNotification } from "../notifications/notificationManager";
 import { applyFiltersToMessages } from "../filters/filterEngine";
 import { getSetting } from "../db/settings";
@@ -54,20 +55,64 @@ async function processAndStoreThread(
   const isImportant = allLabelIds.has("IMPORTANT");
   const hasAttachments = parsedMessages.some((m) => m.hasAttachments);
 
-  await upsertThread({
-    id: thread.id,
-    accountId,
-    subject: firstMessage.subject,
-    snippet: lastMessage.snippet,
-    lastMessageAt: lastMessage.date,
-    messageCount: parsedMessages.length,
-    isRead,
-    isStarred,
-    isImportant,
-    hasAttachments,
-  });
+  // Store the thread, its labels, messages and attachments in a single
+  // transaction — one fsync per thread instead of one per statement.
+  await withTransaction(async () => {
+    await upsertThread({
+      id: thread.id,
+      accountId,
+      subject: firstMessage.subject,
+      snippet: lastMessage.snippet,
+      lastMessageAt: lastMessage.date,
+      messageCount: parsedMessages.length,
+      isRead,
+      isStarred,
+      isImportant,
+      hasAttachments,
+    });
 
-  await setThreadLabels(accountId, thread.id, [...allLabelIds]);
+    await setThreadLabels(accountId, thread.id, [...allLabelIds]);
+
+    for (const parsed of parsedMessages) {
+      await upsertMessage({
+        id: parsed.id,
+        accountId,
+        threadId: parsed.threadId,
+        fromAddress: parsed.fromAddress,
+        fromName: parsed.fromName,
+        toAddresses: parsed.toAddresses,
+        ccAddresses: parsed.ccAddresses,
+        bccAddresses: parsed.bccAddresses,
+        replyTo: parsed.replyTo,
+        subject: parsed.subject,
+        snippet: parsed.snippet,
+        date: parsed.date,
+        isRead: parsed.isRead,
+        isStarred: parsed.isStarred,
+        bodyHtml: parsed.bodyHtml,
+        bodyText: parsed.bodyText,
+        rawSize: parsed.rawSize,
+        internalDate: parsed.internalDate,
+        listUnsubscribe: parsed.listUnsubscribe,
+        listUnsubscribePost: parsed.listUnsubscribePost,
+        authResults: parsed.authResults,
+      });
+
+      for (const att of parsed.attachments) {
+        await upsertAttachment({
+          id: `${parsed.id}_${att.gmailAttachmentId}`,
+          messageId: parsed.id,
+          accountId,
+          filename: att.filename,
+          mimeType: att.mimeType,
+          size: att.size,
+          gmailAttachmentId: att.gmailAttachmentId,
+          contentId: att.contentId,
+          isInline: att.isInline,
+        });
+      }
+    }
+  });
 
   // Rule-based categorization for inbox threads
   if (allLabelIds.has("INBOX")) {
@@ -110,46 +155,6 @@ async function processAndStoreThread(
       }
     }
   }
-
-  await Promise.all(parsedMessages.map(async (parsed) => {
-    await upsertMessage({
-      id: parsed.id,
-      accountId,
-      threadId: parsed.threadId,
-      fromAddress: parsed.fromAddress,
-      fromName: parsed.fromName,
-      toAddresses: parsed.toAddresses,
-      ccAddresses: parsed.ccAddresses,
-      bccAddresses: parsed.bccAddresses,
-      replyTo: parsed.replyTo,
-      subject: parsed.subject,
-      snippet: parsed.snippet,
-      date: parsed.date,
-      isRead: parsed.isRead,
-      isStarred: parsed.isStarred,
-      bodyHtml: parsed.bodyHtml,
-      bodyText: parsed.bodyText,
-      rawSize: parsed.rawSize,
-      internalDate: parsed.internalDate,
-      listUnsubscribe: parsed.listUnsubscribe,
-      listUnsubscribePost: parsed.listUnsubscribePost,
-      authResults: parsed.authResults,
-    });
-
-    await Promise.all(parsed.attachments.map((att) =>
-      upsertAttachment({
-        id: `${parsed.id}_${att.gmailAttachmentId}`,
-        messageId: parsed.id,
-        accountId,
-        filename: att.filename,
-        mimeType: att.mimeType,
-        size: att.size,
-        gmailAttachmentId: att.gmailAttachmentId,
-        contentId: att.contentId,
-        isInline: att.isInline,
-      }),
-    ));
-  }));
 }
 
 /**

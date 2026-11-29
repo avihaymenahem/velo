@@ -140,7 +140,7 @@ fn build_tls_connector(accept_invalid_certs: bool) -> Result<native_tls::TlsConn
 
 // ---------- Public API ----------
 
-type ImapSession = Session<ImapStream>;
+pub(crate) type ImapSession = Session<ImapStream>;
 
 /// Establish an IMAP connection and authenticate.
 ///
@@ -201,8 +201,9 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<ImapFolder>, 
             .map(|(_, last)| last.to_string())
             .unwrap_or_else(|| path.clone());
 
-        // Detect special-use from attributes (RFC 6154)
-        let special_use = detect_special_use(name);
+        // Detect special-use from attributes (RFC 6154), falling back to
+        // name heuristics on the decoded path (English/French/Chinese)
+        let special_use = detect_special_use(name, &path, &delimiter);
 
         // Get message counts via STATUS — use raw_path for IMAP commands
         let (exists, unseen) = match tokio::time::timeout(
@@ -1533,7 +1534,15 @@ async fn authenticate(
 }
 
 /// Detect special-use attribute from IMAP folder attributes and name heuristics.
-fn detect_special_use(name: &async_imap::types::Name) -> Option<String> {
+///
+/// `decoded_path` is the folder path decoded from modified UTF-7 so that
+/// non-ASCII names (e.g. Chinese) can be matched; `delimiter` splits nested
+/// paths so the last segment ("个人/已发送") also matches.
+fn detect_special_use(
+    name: &async_imap::types::Name,
+    decoded_path: &str,
+    delimiter: &str,
+) -> Option<String> {
     use async_imap::types::NameAttribute;
 
     // Check RFC 6154 attributes first
@@ -1554,19 +1563,44 @@ fn detect_special_use(name: &async_imap::types::Name) -> Option<String> {
     }
 
     // Heuristic fallback based on common folder names
-    let lower = name.name().to_lowercase();
-    match lower.as_str() {
-        "inbox" => Some("\\Inbox".to_string()),
-        "sent" | "sent messages" | "sent items" | "[gmail]/sent mail" => {
+    special_use_from_path(decoded_path, delimiter)
+}
+
+/// Match a decoded folder path (or its last segment) against well-known
+/// folder names in English, French and Chinese (simplified + traditional).
+fn special_use_from_path(decoded_path: &str, delimiter: &str) -> Option<String> {
+    let lower = decoded_path.to_lowercase();
+    let last_segment = lower
+        .rsplit_once(delimiter)
+        .map(|(_, last)| last)
+        .unwrap_or(lower.as_str());
+    special_use_from_name(&lower).or_else(|| special_use_from_name(last_segment))
+}
+
+/// Map a lowercased folder name (full path or last segment) to a special-use flag.
+fn special_use_from_name(lower: &str) -> Option<String> {
+    match lower {
+        "inbox" | "收件箱" | "收件匣" => Some("\\Inbox".to_string()),
+        "sent" | "sent messages" | "sent items" | "sent mail" | "[gmail]/sent mail"
+        | "已发送" | "已发送邮件" | "已发邮件" | "已發送" | "已發送郵件" | "已發郵件" => {
             Some("\\Sent".to_string())
         }
-        "trash" | "deleted" | "deleted items" | "deleted messages" | "bin" | "corbeille"
-        | "unsolbox" | "[gmail]/trash" => {
+        "trash" | "deleted" | "deleted items" | "deleted messages" | "deleted mail" | "bin"
+        | "corbeille" | "unsolbox" | "[gmail]/trash"
+        | "已删除" | "已删除邮件" | "废纸篓" | "已刪除" | "已刪除郵件" | "廢紙簍" => {
             Some("\\Trash".to_string())
         }
-        "drafts" | "draft" | "draftbox" | "brouillons" | "[gmail]/drafts" => Some("\\Drafts".to_string()),
-        "junk" | "spam" | "junk e-mail" | "[gmail]/spam" => Some("\\Junk".to_string()),
-        "archive" | "archives" | "[gmail]/all mail" => Some("\\Archive".to_string()),
+        "drafts" | "draft" | "draftbox" | "brouillons" | "[gmail]/drafts"
+        | "草稿箱" | "草稿" | "草稿邮件" | "草稿匣" => Some("\\Drafts".to_string()),
+        "junk" | "spam" | "junk e-mail" | "[gmail]/spam"
+        | "垃圾邮件" | "垃圾郵件" => Some("\\Junk".to_string()),
+        "archive" | "archives" | "归档" | "已归档" | "存档" | "歸檔" | "已歸檔" => {
+            Some("\\Archive".to_string())
+        }
+        "flagged" | "starred" | "已加星标" | "星标邮件" | "已加星標" | "星標郵件" => {
+            Some("\\Flagged".to_string())
+        }
+        "[gmail]/all mail" => Some("\\All".to_string()),
         _ => None,
     }
 }
@@ -1832,5 +1866,136 @@ fn format_address_list(addr: Option<&mail_parser::Address>) -> Option<String> {
         None
     } else {
         Some(parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_special_use_from_name_english() {
+        assert_eq!(special_use_from_name("inbox"), Some("\\Inbox".to_string()));
+        assert_eq!(special_use_from_name("sent"), Some("\\Sent".to_string()));
+        assert_eq!(
+            special_use_from_name("sent messages"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("sent items"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("deleted"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("deleted items"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("drafts"),
+            Some("\\Drafts".to_string())
+        );
+        assert_eq!(special_use_from_name("spam"), Some("\\Junk".to_string()));
+        assert_eq!(
+            special_use_from_name("archives"),
+            Some("\\Archive".to_string())
+        );
+        // [Gmail]/All Mail is the all-mail folder, not archive (matches TS map)
+        assert_eq!(
+            special_use_from_name("[gmail]/all mail"),
+            Some("\\All".to_string())
+        );
+        assert_eq!(special_use_from_name("unknown folder"), None);
+    }
+
+    #[test]
+    fn test_special_use_from_name_chinese_simplified() {
+        // NetEase (163/126/qiye.163.com) and QQ report Chinese folder names
+        assert_eq!(
+            special_use_from_name("收件箱"),
+            Some("\\Inbox".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已发送"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已发送邮件"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已发邮件"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("草稿箱"),
+            Some("\\Drafts".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已删除"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已删除邮件"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("垃圾邮件"),
+            Some("\\Junk".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("归档"),
+            Some("\\Archive".to_string())
+        );
+    }
+
+    #[test]
+    fn test_special_use_from_name_chinese_traditional() {
+        assert_eq!(
+            special_use_from_name("已發送郵件"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已刪除郵件"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("草稿匣"),
+            Some("\\Drafts".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("垃圾郵件"),
+            Some("\\Junk".to_string())
+        );
+    }
+
+    #[test]
+    fn test_special_use_from_name_non_system_chinese() {
+        // NetEase-specific folders without a matching system label
+        assert_eq!(special_use_from_name("广告邮件"), None);
+        assert_eq!(special_use_from_name("病毒邮件"), None);
+    }
+
+    #[test]
+    fn test_special_use_from_path_last_segment() {
+        // Nested paths match by their last segment
+        assert_eq!(
+            special_use_from_path("个人/已发送", "/"),
+            Some("\\Sent".to_string())
+        );
+        // Full path still matches (ASCII is unchanged by UTF-7 decode)
+        assert_eq!(
+            special_use_from_path("[gmail]/sent mail", "/"),
+            Some("\\Sent".to_string())
+        );
+        // Top-level Chinese folder matches directly
+        assert_eq!(
+            special_use_from_path("已发送邮件", "/"),
+            Some("\\Sent".to_string())
+        );
+        // Unrecognized nested folders stay unmatched
+        assert_eq!(special_use_from_path("个人/广告邮件", "/"), None);
     }
 }

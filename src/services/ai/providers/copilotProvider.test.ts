@@ -45,14 +45,17 @@ describe("copilotProvider", () => {
       });
 
       expect(result).toBe("Hello!");
-      expect(mockCreate).toHaveBeenCalledWith({
-        model: "openai/gpt-4o-mini",
-        max_tokens: 1024,
-        messages: [
-          { role: "system", content: "You are helpful" },
-          { role: "user", content: "Hi" },
-        ],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        {
+          model: "openai/gpt-4o-mini",
+          max_tokens: 1024,
+          messages: [
+            { role: "system", content: "You are helpful" },
+            { role: "user", content: "Hi" },
+          ],
+        },
+        { signal: undefined },
+      );
     });
 
     it("uses custom maxTokens when provided", async () => {
@@ -69,6 +72,7 @@ describe("copilotProvider", () => {
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({ max_tokens: 2048 }),
+        { signal: undefined },
       );
     });
 

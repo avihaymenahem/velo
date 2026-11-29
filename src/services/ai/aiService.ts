@@ -19,13 +19,31 @@ import {
   DIGEST_PROMPT,
 } from "./prompts";
 
+/** Global timeout for a single AI call — keeps hung endpoints from blocking the chain. */
+const AI_TIMEOUT_MS = 120_000;
+
 async function callAi(systemPrompt: string, userContent: string): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
   try {
     const provider = await getActiveProvider();
-    return await provider.complete({ systemPrompt, userContent });
+    // Race: guarantees rejection even if a provider ignores the signal.
+    return await Promise.race([
+      provider.complete({ systemPrompt, userContent, signal: controller.signal }),
+      new Promise<never>((_, reject) => {
+        controller.signal.addEventListener(
+          "abort",
+          () => reject(new AiError("TIMEOUT", t("AI request timed out"))),
+          { once: true },
+        );
+      }),
+    ]);
   } catch (err) {
     if (err instanceof AiError) throw err;
     const message = err instanceof Error ? err.message : String(err);
+    if (controller.signal.aborted) {
+      throw new AiError("TIMEOUT", t("AI request timed out"));
+    }
     if (message.includes("401") || message.includes("authentication")) {
       throw new AiError("AUTH_ERROR", t("Invalid API key"));
     }
@@ -33,6 +51,8 @@ async function callAi(systemPrompt: string, userContent: string): Promise<string
       throw new AiError("RATE_LIMITED", t("Rate limited — please try again shortly"));
     }
     throw new AiError("NETWORK_ERROR", message);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

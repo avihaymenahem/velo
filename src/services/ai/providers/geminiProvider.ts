@@ -23,6 +23,7 @@ async function generateContent(
   model: string,
   userContent: string,
   systemPrompt?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const body: Record<string, unknown> = {
     contents: [{ role: "user", parts: [{ text: userContent }] }],
@@ -40,6 +41,7 @@ async function generateContent(
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify(body),
+      signal,
     },
   );
 
@@ -56,7 +58,7 @@ async function generateContent(
 export function createGeminiProvider(apiKey: string, modelId: string): AiProviderClient {
   return {
     async complete(req: AiCompletionRequest): Promise<string> {
-      return generateContent(apiKey, modelId, req.userContent, req.systemPrompt);
+      return generateContent(apiKey, modelId, req.userContent, req.systemPrompt, req.signal);
     },
 
     async testConnection(): Promise<boolean> {
