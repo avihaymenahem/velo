@@ -1,6 +1,6 @@
 import OpenAI from "openai";
-import { fetch } from "@tauri-apps/plugin-http";
 import type { AiProviderClient, AiCompletionRequest } from "../types";
+import { proxyFetch } from "@/services/network/proxyManager";
 
 let instance: OpenAI | null = null;
 let cachedKey: string | null = null;
@@ -23,7 +23,7 @@ function getClient(baseUrl: string, apiKey: string, model: string): OpenAI {
       // Some self-hosted compatible endpoints need no key; OpenAI SDK requires one.
       apiKey: apiKey || "custom",
       dangerouslyAllowBrowser: true,
-      fetch,
+      fetch: proxyFetch,
     });
     cachedKey = cacheKey;
   }
@@ -60,6 +60,21 @@ export function createCustomProvider(baseUrl: string, apiKey: string, model: str
       }
     },
   };
+}
+
+export async function listCustomModels(baseUrl: string, apiKey: string): Promise<string[]> {
+  const client = new OpenAI({
+    baseURL: normalizeBaseUrl(baseUrl),
+    apiKey: apiKey || "custom",
+    dangerouslyAllowBrowser: true,
+    fetch: proxyFetch,
+  });
+  const page = await client.models.list();
+  const ids: string[] = [];
+  for await (const model of page) {
+    if (model.id) ids.push(model.id);
+  }
+  return ids;
 }
 
 export function clearCustomProvider(): void {

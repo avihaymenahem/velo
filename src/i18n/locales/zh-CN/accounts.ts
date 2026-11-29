@@ -73,6 +73,34 @@ export const accounts: Record<string, string> = {
   "Client Secret (optional)": "客户端密钥（可选）",
   "Leave blank for public clients": "公共客户端请留空",
 
+  // AddImapAccount — common provider quick pick & auth code hints
+  "Common Providers": "常用服务商",
+  "163 Enterprise Mail": "163 企业邮箱",
+  "163 / 126 Mail": "163 / 126 邮箱",
+  "QQ Mail": "QQ 邮箱",
+  "Tencent Enterprise Mail": "腾讯企业邮箱",
+  "Alibaba Enterprise Mail": "阿里企业邮箱",
+  "This provider requires a client authorization code instead of your login password.":
+    "该服务商要求使用客户端授权码，而不是登录密码。",
+  "Log in at qiye.163.com, open Settings → Account & Security → Client Settings, and generate a client authorization code.":
+    "登录 qiye.163.com，进入 设置 → 账户与安全 → 客户端设置，生成客户端授权码。",
+  "Log in at mail.163.com, open Settings → POP3/SMTP/IMAP, enable the service, and generate an authorization code.":
+    "登录 mail.163.com，进入 设置 → POP3/SMTP/IMAP，开启服务并生成授权码。",
+  "Log in at mail.qq.com, open Settings → Account → POP3/IMAP/SMTP, and generate an authorization code.":
+    "登录 mail.qq.com，进入 设置 → 账户 → POP3/IMAP/SMTP，生成授权码。",
+  "Open webmail": "打开网页邮箱",
+  "Your provider requires a client authorization code (not your login password). Generate one in the webmail client settings.":
+    "你的服务商要求使用客户端授权码（不是登录密码）。请在网页邮箱的客户端设置中生成。",
+  "IMAP/SMTP access is disabled for this account. Enable it in the webmail settings or ask your administrator.":
+    "该账户未开启 IMAP/SMTP 协议权限。请在网页邮箱设置中开启，或联系管理员。",
+  "Double-check that you entered the client authorization code, not your login password.":
+    "请确认输入的是客户端授权码，而不是登录密码。",
+
+  // ImapFetchRangeBanner
+  "NetEase mailboxes only let email clients fetch the last 30 days of mail by default. To sync older messages, open the webmail settings and set the fetch range to All.":
+    "网易邮箱默认仅允许客户端收取最近 30 天的邮件。要同步更早的邮件，请在网页邮箱设置中将收取范围改为「全部」。",
+  "Dismiss": "关闭",
+
   // AddCalDavAccount
   "CalDAV Calendar Account": "CalDAV 日历账户",
   "Connect to iCloud, Fastmail, Nextcloud, or any CalDAV server":

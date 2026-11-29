@@ -73,7 +73,7 @@ velo/
 │   │   │                     # HelpCard, HelpCardGrid, HelpTooltip
 │   │   ├── labels/           # LabelForm
 │   │   ├── dnd/              # DndProvider (drag threads → sidebar labels)
-│   │   └── ui/               # EmptyState, Skeleton, ContextMenu, OfflineBanner, illustrations/
+│   │   └── ui/               # EmptyState, Skeleton, ContextMenu, OfflineBanner, ImapFetchRangeBanner, illustrations/
 │   ├── services/             # Business logic layer
 │   │   ├── db/               # SQLite queries (34 files), migrations, FTS5
 │   │   ├── email/            # EmailProvider abstraction, providerFactory,
@@ -153,9 +153,9 @@ All business logic lives in `src/services/` as plain async functions (except `Gm
 | `db/` | SQLite queries (34 files), migrations, FTS5 search |
 | `email/` | EmailProvider abstraction, provider factory, Gmail/IMAP adapters |
 | `gmail/` | Gmail client, token management, sync engine |
-| `imap/` | IMAP sync, folder-to-label mapping, auto-discovery, Tauri command wrappers |
+| `imap/` | IMAP sync, folder-to-label mapping, auto-discovery + Chinese provider quick-pick presets (`providerPresets`), login error hints (`errorHints.ts`), Tauri command wrappers |
 | `threading/` | JWZ threading algorithm for IMAP message grouping |
-| `ai/` | AI service with built-in providers plus custom OpenAI-compatible provider (selectable models), categorization, prioritization, daily digest, Ask Inbox, writing style analysis, auto-drafts, task extraction |
+| `ai/` | AI service with built-in providers plus custom OpenAI-compatible provider (selectable models; magpie-gateway preset with model-list fetching), categorization, prioritization, daily digest, Ask Inbox, writing style analysis, auto-drafts, task extraction |
 | `google/` | Google Calendar API |
 | `composer/` | Draft auto-save (3s debounce) |
 | `search/` | Gmail-style query parser, SQL builder |

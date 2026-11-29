@@ -1,6 +1,6 @@
 import OpenAI from "openai";
-import { fetch } from "@tauri-apps/plugin-http";
 import type { AiProviderClient, AiCompletionRequest } from "../types";
+import { proxyFetch } from "@/services/network/proxyManager";
 
 let instance: OpenAI | null = null;
 let cachedKey: string | null = null;
@@ -12,7 +12,7 @@ function getClient(serverUrl: string, model: string): OpenAI {
       baseURL: `${serverUrl.replace(/\/+$/, "")}/v1`,
       apiKey: "ollama",
       dangerouslyAllowBrowser: true,
-      fetch,
+      fetch: proxyFetch,
     });
     cachedKey = cacheKey;
   }

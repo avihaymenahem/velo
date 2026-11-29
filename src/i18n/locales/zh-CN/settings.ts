@@ -53,6 +53,26 @@ export const settings: Record<string, string> = {
   "Disable animated background effects (fixes flickering on some GPUs)":
     "禁用动态背景效果（修复部分 GPU 上的闪烁问题）",
 
+  // General tab — Network (global proxy)
+  "Network": "网络",
+  "Proxy": "代理",
+  "Auto": "自动",
+  "Custom": "自定义",
+  "Test": "测试",
+  "Auto: follow system proxy settings; direct when none is configured":
+    "自动：跟随系统代理设置，未配置时直连",
+  "Off: provider requests and update checks go direct":
+    "已关闭：未单独设置代理的模型厂商请求和检查更新都直连",
+  "Custom: provider requests and update checks go through the proxy below":
+    "自定义：未单独设置代理的模型厂商请求和检查更新都通过下方代理",
+  "Proxy available · {ms}ms": "代理可用 · {ms}ms",
+  "Connected · {ms}ms": "连接可用 · {ms}ms",
+  "Proxy unavailable": "代理不可用",
+  "Proxy address": "代理地址",
+  "Supports http:// and https:// proxy addresses": "支持 http:// 和 https:// 代理地址",
+  "Applies to AI provider requests and app update checks. Mail traffic (Gmail / IMAP) is not proxied.":
+    "作用于未单独设置代理的模型厂商的 API 请求与应用更新检查；Gmail / IMAP 收发邮件不走此代理。",
+
   // Composing tab
   "Behavior": "行为",
   "Default reply action": "默认回复方式",
@@ -139,8 +159,14 @@ export const settings: Record<string, string> = {
   "GitHub Copilot": "GitHub Copilot",
   "Local AI (Ollama / LMStudio)": "本地 AI（Ollama / LMStudio）",
   "Custom (OpenAI-compatible)": "自定义（OpenAI 兼容）",
-  "Any OpenAI-compatible API: DeepSeek, Zhipu (GLM), Kimi, Qwen and more. Enter a base URL, API key and model name.":
-    "任何 OpenAI 兼容 API：DeepSeek、智谱 GLM、Kimi、Qwen 等。填入 Base URL、API 密钥和模型名称即可。",
+  "Any OpenAI-compatible API or gateway: DeepSeek, Zhipu (GLM), Kimi, Qwen, magpie and more. Enter a base URL, API key and model name.":
+    "任何 OpenAI 兼容 API 或网关：DeepSeek、智谱 GLM、Kimi、Qwen、magpie 等。填入 Base URL、API 密钥和模型名称即可。",
+  "Fetching models...": "正在获取模型列表…",
+  "Fetch model list": "获取模型列表",
+  "Fetches /v1/models — works with magpie and other OpenAI-compatible gateways": "从 /v1/models 拉取模型目录（支持 magpie 等网关）",
+  "Could not fetch the model list. Check the base URL and that the gateway is running.":
+    "获取模型列表失败，请检查地址以及网关是否在运行。",
+  "Local model gateway — fills the URL, key and model list automatically": "本地模型网关——自动填入地址、密钥并拉取模型列表",
   "Custom OpenAI-Compatible API": "自定义 OpenAI 兼容 API",
   "Base URL": "Base URL",
   "Common presets:": "常用预设：",

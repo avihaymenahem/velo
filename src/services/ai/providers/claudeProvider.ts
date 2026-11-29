@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { AiProviderClient, AiCompletionRequest } from "../types";
 import { createProviderFactory } from "../providerFactory";
+import { proxyFetch } from "@/services/network/proxyManager";
 
 const factory = createProviderFactory(
-  (apiKey) => new Anthropic({ apiKey, dangerouslyAllowBrowser: true }),
+  (apiKey) =>
+    new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: proxyFetch }),
 );
 
 export function createClaudeProvider(apiKey: string, model: string): AiProviderClient {

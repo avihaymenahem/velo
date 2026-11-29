@@ -27,6 +27,7 @@ describe("copilotProvider", () => {
         baseURL: "https://models.github.ai/inference",
         defaultHeaders: { "X-GitHub-Api-Version": "2022-11-28" },
         dangerouslyAllowBrowser: true,
+        fetch: expect.any(Function),
       });
     });
   });

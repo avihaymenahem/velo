@@ -14,7 +14,11 @@ let callback: UpdateCallback | null = null;
 
 async function performCheck(): Promise<void> {
   const { check } = await import("@tauri-apps/plugin-updater");
-  const update = await check();
+  const { getProxyConfig } = await import("./network/proxyManager");
+  const proxy = await getProxyConfig();
+  const update = await check(
+    proxy.mode === "custom" && proxy.url ? { proxy: proxy.url } : undefined,
+  );
   if (update) {
     availableUpdate = {
       info: { version: update.version, body: update.body ?? null },

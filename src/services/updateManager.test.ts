@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Mock Tauri plugins
 const mockCheck = vi.fn();
 const mockRelaunch = vi.fn();
+const mockGetProxyConfig = vi.fn();
 
 vi.mock("@tauri-apps/plugin-updater", () => ({
   check: (...args: unknown[]) => mockCheck(...args),
@@ -10,6 +11,10 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 
 vi.mock("@tauri-apps/plugin-process", () => ({
   relaunch: (...args: unknown[]) => mockRelaunch(...args),
+}));
+
+vi.mock("./network/proxyManager", () => ({
+  getProxyConfig: () => mockGetProxyConfig(),
 }));
 
 import {
@@ -24,6 +29,8 @@ beforeEach(() => {
   _resetForTesting();
   mockCheck.mockReset();
   mockRelaunch.mockReset();
+  mockGetProxyConfig.mockReset();
+  mockGetProxyConfig.mockResolvedValue({ mode: "auto", url: "" });
 });
 
 describe("updateManager", () => {
@@ -91,5 +98,29 @@ describe("updateManager", () => {
 
     _resetForTesting();
     expect(getAvailableUpdate()).toBeNull();
+  });
+
+  it("passes the custom proxy URL to the updater check", async () => {
+    mockGetProxyConfig.mockResolvedValue({ mode: "custom", url: "http://127.0.0.1:7890" });
+    mockCheck.mockResolvedValue(null);
+
+    await checkForUpdateNow();
+    expect(mockCheck).toHaveBeenCalledWith({ proxy: "http://127.0.0.1:7890" });
+  });
+
+  it("checks without options when no custom proxy is set", async () => {
+    mockGetProxyConfig.mockResolvedValue({ mode: "auto", url: "" });
+    mockCheck.mockResolvedValue(null);
+
+    await checkForUpdateNow();
+    expect(mockCheck).toHaveBeenCalledWith(undefined);
+  });
+
+  it("checks without options in custom mode when URL is empty", async () => {
+    mockGetProxyConfig.mockResolvedValue({ mode: "custom", url: "" });
+    mockCheck.mockResolvedValue(null);
+
+    await checkForUpdateNow();
+    expect(mockCheck).toHaveBeenCalledWith(undefined);
   });
 });

@@ -17,10 +17,15 @@ import { insertImapAccount, insertOAuthImapAccount } from "@/services/db/account
 import { useAccountStore } from "@/stores/accountStore";
 import {
   discoverSettings,
+  findProviderPresetByEmail,
   getDefaultImapPort,
   getDefaultSmtpPort,
+  providerPresets,
+  type ProviderPreset,
   type SecurityType,
 } from "@/services/imap/autoDiscovery";
+import { interpretImapError } from "@/services/imap/errorHints";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getOAuthProvider } from "@/services/oauth/providers";
 import { startProviderOAuthFlow } from "@/services/oauth/oauthFlow";
 import { useT } from "@/i18n";
@@ -128,6 +133,7 @@ export function AddImapAccount({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [discoveryApplied, setDiscoveryApplied] = useState(false);
+  const [activePreset, setActivePreset] = useState<ProviderPreset | null>(null);
   const [oauthConnecting, setOauthConnecting] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [detectedAuthMethods, setDetectedAuthMethods] = useState<AuthMode[]>(["password"]);
@@ -147,6 +153,8 @@ export function AddImapAccount({
 
   const handleEmailBlur = useCallback(() => {
     if (discoveryApplied) return;
+    const preset = findProviderPresetByEmail(form.email);
+    if (preset) setActivePreset(preset);
     const result = discoverSettings(form.email);
     if (result && !form.imapHost && !form.smtpHost) {
       setForm((prev) => ({
@@ -167,6 +175,24 @@ export function AddImapAccount({
       setDiscoveryApplied(true);
     }
   }, [form.email, form.imapHost, form.smtpHost, discoveryApplied]);
+
+  const handlePresetSelect = useCallback((preset: ProviderPreset) => {
+    setForm((prev) => ({
+      ...prev,
+      imapHost: preset.settings.imapHost,
+      imapPort: preset.settings.imapPort,
+      imapSecurity: preset.settings.imapSecurity,
+      smtpHost: preset.settings.smtpHost,
+      smtpPort: preset.settings.smtpPort,
+      smtpSecurity: preset.settings.smtpSecurity,
+      acceptInvalidCerts: false,
+      authMode: "password",
+    }));
+    setDetectedAuthMethods(["password"]);
+    setDetectedOAuthProviderId(null);
+    setDiscoveryApplied(true);
+    setActivePreset(preset);
+  }, []);
 
   const handleImapSecurityChange = useCallback(
     (security: SecurityType) => {
@@ -582,6 +608,26 @@ export function AddImapAccount({
         />
       </div>
 
+      <div>
+        <label className={labelClass}>{t("Common Providers")}</label>
+        <div className="flex flex-wrap gap-2">
+          {providerPresets.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => handlePresetSelect(preset)}
+              className={`px-3 py-1.5 text-xs rounded-full border transition-colors ${
+                activePreset?.id === preset.id
+                  ? "border-accent bg-accent/10 text-accent"
+                  : "border-border-primary bg-bg-secondary text-text-secondary hover:bg-bg-hover"
+              }`}
+            >
+              {t(preset.label)}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {renderAuthModeSelector()}
 
       {isOAuth ? (
@@ -632,6 +678,26 @@ export function AddImapAccount({
             <p className="text-xs text-text-tertiary mt-1">
               {t("If your provider requires it, use an app-specific password.")}
             </p>
+            {activePreset?.requiresAuthCode && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-warning/10 border border-warning/20 mt-2">
+                <KeyRound className="w-4 h-4 text-warning flex-shrink-0 mt-0.5" />
+                <div className="text-xs text-text-secondary leading-relaxed">
+                  <p>{t("This provider requires a client authorization code instead of your login password.")}</p>
+                  {activePreset.authCodeHint && <p className="mt-1">{t(activePreset.authCodeHint)}</p>}
+                  {activePreset.authCodeUrl && (
+                    <button
+                      type="button"
+                      className="text-accent hover:underline mt-1"
+                      onClick={() => {
+                        openUrl(activePreset.authCodeUrl!).catch(() => {});
+                      }}
+                    >
+                      {t("Open webmail")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -832,6 +898,11 @@ export function AddImapAccount({
         <div className="w-4 h-4 rounded-full border-2 border-border-primary" />
       );
 
+    const errorHint =
+      status.state === "error" && status.message
+        ? interpretImapError(status.message, activePreset?.requiresAuthCode ?? false)
+        : null;
+
     return (
       <div className="flex items-start gap-3 p-3 rounded-lg bg-bg-secondary border border-border-primary">
         <div className="mt-0.5">{icon}</div>
@@ -849,6 +920,9 @@ export function AddImapAccount({
             >
               {status.message}
             </div>
+          )}
+          {errorHint && (
+            <div className="text-xs mt-1 text-warning">{t(errorHint)}</div>
           )}
         </div>
       </div>

@@ -123,6 +123,9 @@ export function SettingsPage() {
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [customApiKey, setCustomApiKey] = useState("");
   const [customModel, setCustomModel] = useState("");
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelListError, setModelListError] = useState(false);
   const [ollamaServerUrl, setOllamaServerUrl] = useState("http://localhost:11434");
   const [ollamaModel, setOllamaModel] = useState("llama3.2");
   const [claudeModel, setClaudeModel] = useState("claude-haiku-4-5-20251001");
@@ -143,6 +146,10 @@ export function SettingsPage() {
   const [cacheMaxMb, setCacheMaxMb] = useState("500");
   const [cacheSizeMb, setCacheSizeMb] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [proxyMode, setProxyMode] = useState<"auto" | "off" | "custom">("auto");
+  const [proxyUrl, setProxyUrl] = useState("");
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; latencyMs?: number; error?: string } | null>(null);
   const [reauthStatus, setReauthStatus] = useState<Record<string, "idle" | "authorizing" | "done" | "error">>({});
   const [resyncStatus, setResyncStatus] = useState<Record<string, "idle" | "syncing" | "done" | "error">>({});
   const [autoArchiveCategories, setAutoArchiveCategories] = useState<Set<string>>(() => new Set());
@@ -150,6 +157,52 @@ export function SettingsPage() {
   const [notifyCategories, setNotifyCategories] = useState<Set<string>>(() => new Set(["Primary"]));
   const [vipSenders, setVipSenders] = useState<{ email_address: string; display_name: string | null }[]>([]);
   const [newVipEmail, setNewVipEmail] = useState("");
+
+  // Fetch the model catalog from a custom OpenAI-compatible endpoint's /models
+  // route (e.g. the magpie gateway at 127.0.0.1:3425).
+  const fetchModelList = async (url: string, key: string) => {
+    setFetchingModels(true);
+    setModelListError(false);
+    try {
+      const { listCustomModels } = await import("@/services/ai/providers/customProvider");
+      const models = await listCustomModels(url, key);
+      setCustomModels(models);
+    } catch (err) {
+      console.error("Failed to fetch model list:", err);
+      setCustomModels([]);
+      setModelListError(true);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  // Global proxy for AI provider requests and update checks (mail traffic
+  // is never proxied). Mode/url changes invalidate the proxyManager cache so
+  // the next request picks up the new setting without an app restart.
+  const handleProxyModeChange = async (mode: "auto" | "off" | "custom") => {
+    if (mode === proxyMode) return;
+    setProxyMode(mode);
+    setProxyTestResult(null);
+    await setSetting("proxy_mode", mode);
+    const { clearProxyConfigCache } = await import("@/services/network/proxyManager");
+    clearProxyConfigCache();
+  };
+
+  const handleProxyTest = async () => {
+    setProxyTesting(true);
+    setProxyTestResult(null);
+    try {
+      if (proxyMode === "custom") {
+        await setSetting("proxy_url", proxyUrl.trim());
+      }
+      const { testProxy, clearProxyConfigCache } = await import("@/services/network/proxyManager");
+      clearProxyConfigCache();
+      setProxyTestResult(await testProxy());
+    } finally {
+      setProxyTesting(false);
+    }
+  };
+
 
   // Load settings from DB
   useEffect(() => {
@@ -248,6 +301,12 @@ export function SettingsPage() {
       // Load cache settings
       const cacheMax = await getSetting("attachment_cache_max_mb");
       setCacheMaxMb(cacheMax ?? "500");
+
+      // Load proxy settings
+      const pMode = await getSetting("proxy_mode");
+      if (pMode === "off" || pMode === "custom") setProxyMode(pMode);
+      const pUrl = await getSetting("proxy_url");
+      if (pUrl) setProxyUrl(pUrl);
       try {
         const { getCacheSize } = await import("@/services/attachments/cacheManager");
         const size = await getCacheSize();
@@ -639,6 +698,90 @@ export function SettingsPage() {
                         <option value="2000">{t("2 GB")}</option>
                       </select>
                     </SettingRow>
+                  </Section>
+
+                  <Section title={t("Network")}>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <span className="text-sm text-text-secondary">{t("Proxy")}</span>
+                        <p className="text-xs text-text-tertiary mt-0.5 max-w-md">
+                          {proxyMode === "custom"
+                            ? t("Custom: provider requests and update checks go through the proxy below")
+                            : proxyMode === "off"
+                              ? t("Off: provider requests and update checks go direct")
+                              : t("Auto: follow system proxy settings; direct when none is configured")}
+                        </p>
+                      </div>
+                      <div className="flex flex-col items-end gap-2 shrink-0">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={handleProxyTest}
+                          disabled={
+                            proxyTesting ||
+                            (proxyMode === "custom" && !/^https?:\/\/.+/.test(proxyUrl.trim()))
+                          }
+                          className="bg-bg-tertiary text-text-primary border border-border-primary"
+                        >
+                          {proxyTesting ? t("Testing...") : t("Test")}
+                        </Button>
+                        <div className="inline-flex items-center bg-bg-tertiary rounded-md p-0.5 gap-0.5 border border-border-primary">
+                          {(["auto", "off", "custom"] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              onClick={() => handleProxyModeChange(mode)}
+                              className={`px-3 py-1 text-xs rounded-[5px] border transition-colors ${
+                                proxyMode === mode
+                                  ? "bg-bg-primary text-text-primary border-border-primary shadow-sm"
+                                  : "text-text-tertiary border-transparent hover:text-text-primary"
+                              }`}
+                            >
+                              {t(mode === "auto" ? "Auto" : mode === "off" ? "Off" : "Custom")}
+                            </button>
+                          ))}
+                        </div>
+                        {proxyTestResult && (
+                          <span
+                            className={`text-xs ${proxyTestResult.ok ? "text-success" : "text-danger"}`}
+                          >
+                            {proxyTestResult.ok
+                              ? t(
+                                  proxyMode === "custom"
+                                    ? "Proxy available · {ms}ms"
+                                    : "Connected · {ms}ms",
+                                  { ms: proxyTestResult.latencyMs ?? 0 },
+                                )
+                              : t(proxyMode === "custom" ? "Proxy unavailable" : "Connection failed")}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {proxyMode === "custom" && (
+                      <div>
+                        <TextField
+                          label={t("Proxy address")}
+                          size="md"
+                          value={proxyUrl}
+                          onChange={(e) => setProxyUrl(e.target.value)}
+                          onBlur={async () => {
+                            await setSetting("proxy_url", proxyUrl.trim());
+                            const { clearProxyConfigCache } = await import(
+                              "@/services/network/proxyManager"
+                            );
+                            clearProxyConfigCache();
+                          }}
+                          placeholder="http://127.0.0.1:7890"
+                        />
+                        <p className="text-xs text-text-tertiary mt-1.5">
+                          {t("Supports http:// and https:// proxy addresses")}
+                        </p>
+                      </div>
+                    )}
+                    <p className="text-xs text-text-tertiary">
+                      {t(
+                        "Applies to AI provider requests and app update checks. Mail traffic (Gmail / IMAP) is not proxied.",
+                      )}
+                    </p>
                   </Section>
                 </>
               )}
@@ -1099,7 +1242,7 @@ export function SettingsPage() {
                       {aiProvider === "gemini" && t("Uses {model}.", { model: PROVIDER_MODELS.gemini.find((m) => m.id === geminiModel)?.label ?? geminiModel })}
                       {aiProvider === "ollama" && t("Connect to a local Ollama or LMStudio server. No API key required.")}
                       {aiProvider === "copilot" && t("Uses {model}. Requires a GitHub PAT with models:read permission.", { model: PROVIDER_MODELS.copilot.find((m) => m.id === copilotModel)?.label ?? copilotModel })}
-                      {aiProvider === "custom" && t("Any OpenAI-compatible API: DeepSeek, Zhipu (GLM), Kimi, Qwen and more. Enter a base URL, API key and model name.")}
+                      {aiProvider === "custom" && t("Any OpenAI-compatible API or gateway: DeepSeek, Zhipu (GLM), Kimi, Qwen, magpie and more. Enter a base URL, API key and model name.")}
                     </p>
                   </Section>
 
@@ -1183,19 +1326,33 @@ export function SettingsPage() {
                             { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
                             { label: "Kimi", url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
                             { label: "Qwen", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-                          ] as const).map((p) => (
-                            <button
-                              key={p.label}
-                              type="button"
-                              onClick={() => {
-                                setCustomBaseUrl(p.url);
-                                setCustomModel(p.model);
-                              }}
-                              className="px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors"
-                            >
-                              {p.label}
-                            </button>
-                          ))}
+                            {
+                              label: "magpie",
+                              url: "http://127.0.0.1:3425/v1",
+                              model: "",
+                              apiKey: "magpie",
+                              fetchModels: true,
+                            },
+                          ] as { label: string; url: string; model: string; apiKey?: string; fetchModels?: boolean }[]).map(
+                            (p) => (
+                              <button
+                                key={p.label}
+                                type="button"
+                                title={p.fetchModels ? t("Local model gateway — fills the URL, key and model list automatically") : undefined}
+                                onClick={() => {
+                                  setCustomBaseUrl(p.url);
+                                  setCustomModel(p.model);
+                                  if (p.apiKey !== undefined) setCustomApiKey(p.apiKey);
+                                  setCustomModels([]);
+                                  setModelListError(false);
+                                  if (p.fetchModels) void fetchModelList(p.url, p.apiKey ?? "");
+                                }}
+                                className="px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors"
+                              >
+                                {p.label}
+                              </button>
+                            ),
+                          )}
                         </div>
                         <TextField
                           label={t("API Key (optional for local servers)")}
@@ -1212,6 +1369,42 @@ export function SettingsPage() {
                           onChange={(e) => setCustomModel(e.target.value)}
                           placeholder="glm-4.6"
                         />
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => void fetchModelList(customBaseUrl.trim(), customApiKey.trim())}
+                            disabled={!customBaseUrl.trim() || fetchingModels}
+                            className="px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors disabled:opacity-50"
+                          >
+                            {fetchingModels ? t("Fetching models...") : t("Fetch model list")}
+                          </button>
+                          <span className="text-xs text-text-tertiary">
+                            {t("Fetches /v1/models — works with magpie and other OpenAI-compatible gateways")}
+                          </span>
+                        </div>
+                        {modelListError && (
+                          <span className="text-xs text-danger">
+                            {t("Could not fetch the model list. Check the base URL and that the gateway is running.")}
+                          </span>
+                        )}
+                        {customModels.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                            {customModels.map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => setCustomModel(m)}
+                                className={
+                                  m === customModel
+                                    ? "px-2 py-1 text-xs rounded-md border border-accent bg-accent/10 text-accent"
+                                    : "px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors"
+                                }
+                              >
+                                {m}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                         <div className="flex items-center gap-2">
                           <Button
                             variant="primary"

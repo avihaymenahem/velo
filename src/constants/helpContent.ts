@@ -166,9 +166,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "IMAP/SMTP account setup",
         summary: "Add a non-Gmail email account via IMAP and SMTP.",
         description:
-          "To add an IMAP/SMTP account, click 'Add IMAP Account' in the account switcher. The setup wizard has four steps: (1) enter your email, display name, and password or OAuth2 credentials; (2) configure IMAP server settings (host, port, security); (3) configure SMTP server settings; (4) test the connection. For popular providers like Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, and GMX, server settings are auto-discovered when you enter your email address. Outlook/Hotmail accounts require OAuth2 authentication (basic password auth is disabled by Microsoft). Yahoo supports both OAuth2 and app passwords. Your credentials are encrypted with AES-256-GCM before being stored locally.",
+          "To add an IMAP/SMTP account, click 'Add IMAP Account' in the account switcher. The setup wizard has four steps: (1) enter your email, display name, and password or OAuth2 credentials; (2) configure IMAP server settings (host, port, security); (3) configure SMTP server settings; (4) test the connection. For popular providers like Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, GMX, 163/126, and QQ, server settings are auto-discovered when you enter your email address. Custom-domain providers (163 Enterprise, Tencent Exmail, Alibaba Enterprise Mail) can be filled in with one click using the 'Common Providers' quick-pick buttons. Outlook/Hotmail accounts require OAuth2 authentication (basic password auth is disabled by Microsoft). Yahoo supports both OAuth2 and app passwords. Your credentials are encrypted with AES-256-GCM before being stored locally.",
         tips: [
-          { text: "Auto-discovery works for Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, and GMX." },
+          { text: "Auto-discovery works for Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, GMX, 163/126, and QQ." },
+          { text: "Use the 'Common Providers' quick-pick buttons for 163 Enterprise Mail, 163/126, QQ Mail, Tencent Enterprise Mail, and Alibaba Enterprise Mail — they fill in the server settings for you." },
           { text: "Outlook/Hotmail requires OAuth2 — register an app in Azure Portal to get a Client ID." },
           { text: "Yahoo supports OAuth2 or app passwords — OAuth2 is recommended." },
           { text: "For OAuth2, set the redirect URI to http://localhost:17248 in your app registration." },
@@ -176,6 +177,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Security options: SSL/TLS (most secure), STARTTLS, or None." },
           { text: "Both IMAP and SMTP connections are tested before saving." },
           { text: "IMAP folders are automatically mapped to labels in the sidebar." },
+        ],
+        relatedSettingsTab: "accounts",
+      },
+      {
+        id: "netease-qq-mail-setup",
+        icon: Mail,
+        title: "163 / NetEase & QQ Mail setup",
+        summary: "Connect 163 Enterprise Mail, 163/126 Mail, QQ Mail, and other Chinese providers.",
+        description:
+          "Chinese email providers (163 Enterprise Mail, 163/126/yeah.net, QQ Mail) work over IMAP/SMTP and require a client authorization code instead of your login password. In the first step of the add-account wizard, click the matching 'Common Providers' button (e.g. '163 Enterprise Mail') to fill in the server settings — this is the reliable path for custom company domains like you@yourcompany.com, where automatic discovery can't guess the right servers. Then generate a client authorization code in your webmail settings (NetEase: Settings → Account & Security → Client Settings; QQ: Settings → Account → POP3/IMAP/SMTP) and paste it as the password. Tencent Exmail and Alibaba Enterprise Mail also have quick-pick buttons and accept the regular login password.",
+        tips: [
+          { text: "163 Enterprise Mail: IMAP imaphz.qiye.163.com:993 SSL, SMTP smtphz.qiye.163.com:465 SSL — filled in by the quick-pick button." },
+          { text: "163/126/QQ Mail: use an authorization code from webmail settings (NetEase: Settings → Account & Security → Client Settings; QQ: Settings → Account → POP3/IMAP/SMTP), not your login password." },
+          { text: "Error 'ERR.LOGIN.REQCODE' means you typed your login password instead of the authorization code; 'LOGIN.PERMDENY' means IMAP/SMTP access is disabled for the account." },
+          { text: "NetEase only lets clients fetch the last 30 days of mail by default — open the webmail settings and set the fetch range to 'All' to sync older messages." },
         ],
         relatedSettingsTab: "accounts",
       },
@@ -879,10 +895,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Custom AI provider",
         summary: "Use any OpenAI-compatible API as your AI backend.",
         description:
-          "Beyond the built-in providers, you can point the app at any OpenAI-compatible API — Zhipu GLM, DeepSeek, Kimi, Qwen, or a self-hosted endpoint. Enter a Base URL, an API key (optional for local servers), and a model name; preset buttons fill in the common providers automatically. All AI features — summaries, smart replies, compose, prioritization, and the daily digest — work through it.",
+          "Beyond the built-in providers, you can point the app at any OpenAI-compatible API — Zhipu GLM, DeepSeek, Kimi, Qwen, magpie, or a self-hosted endpoint. Enter a Base URL, an API key (optional for local servers), and a model name; preset buttons fill in the common providers automatically. All AI features — summaries, smart replies, compose, prioritization, and the daily digest — work through it.",
         tips: [
           { text: "Choose \"Custom (OpenAI-compatible)\" in Settings > AI." },
           { text: "Preset buttons fill in Zhipu GLM, DeepSeek, Kimi, and Qwen automatically." },
+          { text: "Run the magpie gateway? Its preset fills the URL and key and fetches the model list (provider/model names) for one-click setup." },
           { text: "The API key is optional — local OpenAI-compatible endpoints work without one." },
           { text: "Use Test Connection to verify your settings before saving." },
         ],

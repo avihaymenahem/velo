@@ -1,9 +1,10 @@
 import OpenAI from "openai";
 import type { AiProviderClient, AiCompletionRequest } from "../types";
 import { createProviderFactory } from "../providerFactory";
+import { proxyFetch } from "@/services/network/proxyManager";
 
 const factory = createProviderFactory(
-  (apiKey) => new OpenAI({ apiKey, dangerouslyAllowBrowser: true }),
+  (apiKey) => new OpenAI({ apiKey, dangerouslyAllowBrowser: true, fetch: proxyFetch }),
 );
 
 export function createOpenAIProvider(apiKey: string, model: string): AiProviderClient {
