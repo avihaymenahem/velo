@@ -18,6 +18,8 @@ import { useT } from "@/i18n";
 import {
   startBackgroundSync,
   stopBackgroundSync,
+  startIdleWatchers,
+  stopIdleWatchers,
   syncAccount,
   triggerSync,
   onSyncStatus,
@@ -344,6 +346,11 @@ export default function App() {
           startBackgroundSync(activeIds);
         }
 
+        // Start near-instant IMAP IDLE watchers (polling above stays as fallback)
+        if (emailAccountIds.length > 0) {
+          void startIdleWatchers(emailAccountIds);
+        }
+
         // Start snooze, scheduled send, follow-up, bundle, and queue checkers
         startSnoozeChecker();
         startScheduledSendChecker();
@@ -384,6 +391,7 @@ export default function App() {
 
     return () => {
       stopBackgroundSync();
+      void stopIdleWatchers();
       stopSnoozeChecker();
       stopScheduledSendChecker();
       stopFollowUpChecker();
@@ -548,6 +556,7 @@ export default function App() {
     // since we already triggered the new account's sync above.
     const activeIds = mapped.filter((a) => a.isActive).map((a) => a.id);
     startBackgroundSync(activeIds, true);
+    void startIdleWatchers(activeIds);
   }, []);
 
   if (!initialized) {

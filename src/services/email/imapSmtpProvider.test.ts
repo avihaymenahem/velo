@@ -43,6 +43,12 @@ vi.mock("../imap/messageHelper", () => ({
 
 vi.mock("../db/messages", () => ({
   upsertMessage: vi.fn(),
+  getMessagesForThread: vi.fn().mockResolvedValue([]),
+  deleteMessagesByAccountAndIds: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("../db/labels", () => ({
+  getLabelById: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("../db/threads", () => ({
@@ -65,7 +71,12 @@ import {
   smtpTestConnection,
 } from "../imap/tauriCommands";
 import { findSpecialFolder } from "../imap/messageHelper";
-import { upsertMessage } from "../db/messages";
+import {
+  upsertMessage,
+  getMessagesForThread,
+  deleteMessagesByAccountAndIds,
+} from "../db/messages";
+import { getLabelById } from "../db/labels";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
 
 const mockImapConfig = {
@@ -113,6 +124,9 @@ describe("ImapSmtpProvider", () => {
     vi.mocked(getAccount).mockResolvedValue(mockAccount as never);
     vi.mocked(buildImapConfig).mockReturnValue(mockImapConfig);
     vi.mocked(buildSmtpConfig).mockReturnValue(mockSmtpConfig);
+    vi.mocked(getMessagesForThread).mockResolvedValue([]);
+    vi.mocked(deleteMessagesByAccountAndIds).mockResolvedValue(undefined);
+    vi.mocked(getLabelById).mockResolvedValue(null);
   });
 
   it("has correct accountId and type", () => {
@@ -231,6 +245,12 @@ describe("ImapSmtpProvider", () => {
         [100, 200],
         "Archive",
       );
+      // Local rows are deleted after the server move — the moved copies are
+      // re-imported by delta sync under new IDs in the destination folder.
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+        "imap-acc-1-INBOX-200",
+      ]);
     });
 
     it("skips messages already in Archive", async () => {
@@ -240,6 +260,9 @@ describe("ImapSmtpProvider", () => {
       await provider.archive("thread-1", ["imap-acc-1-Archive-100"]);
 
       expect(imapMoveMessages).not.toHaveBeenCalled();
+      // Row already in the destination keeps its local row — delta sync
+      // would never re-import its UID.
+      expect(deleteMessagesByAccountAndIds).not.toHaveBeenCalled();
     });
 
     it("falls back to 'Archive' when special folder not found", async () => {
@@ -254,6 +277,9 @@ describe("ImapSmtpProvider", () => {
         [100],
         "Archive",
       );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+      ]);
     });
   });
 
@@ -271,6 +297,9 @@ describe("ImapSmtpProvider", () => {
         [100],
         "Deleted Items",
       );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+      ]);
     });
   });
 
@@ -294,6 +323,10 @@ describe("ImapSmtpProvider", () => {
         "Sent",
         [200],
       );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+        "imap-acc-1-Sent-200",
+      ]);
     });
   });
 
@@ -356,6 +389,9 @@ describe("ImapSmtpProvider", () => {
         [100],
         "Junk E-Mail",
       );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+      ]);
     });
 
     it("moves to INBOX when isSpam=false", async () => {
@@ -370,6 +406,9 @@ describe("ImapSmtpProvider", () => {
         [100],
         "INBOX",
       );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-Junk-100",
+      ]);
     });
   });
 
@@ -385,6 +424,9 @@ describe("ImapSmtpProvider", () => {
         [100],
         "Work",
       );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+      ]);
     });
 
     it("skips messages already in target folder", async () => {
@@ -397,20 +439,190 @@ describe("ImapSmtpProvider", () => {
       );
 
       expect(imapMoveMessages).not.toHaveBeenCalled();
+      expect(deleteMessagesByAccountAndIds).not.toHaveBeenCalled();
     });
   });
 
-  describe("addLabel / removeLabel", () => {
-    it("addLabel does not throw (warns instead)", async () => {
+  describe("addLabel / removeLabel (IMAP folder-move semantics)", () => {
+    it("addLabel moves thread messages into the label's backing folder", async () => {
+      vi.mocked(getLabelById).mockResolvedValue({
+        id: "folder-Work",
+        account_id: "acc-1",
+        name: "Work",
+        type: "user",
+        color: null,
+        imap_folder_path: "Work",
+        imap_special_use: null,
+      } as never);
+      vi.mocked(getMessagesForThread).mockResolvedValue([
+        { id: "imap-acc-1-INBOX-100" },
+        { id: "imap-acc-1-INBOX-200" },
+      ] as never);
+      vi.mocked(findSpecialFolder).mockImplementation(
+        async (_acc: string, use: string) =>
+          use === "\\Sent" ? "Sent Items" : "Drafts",
+      );
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+
+      await provider.addLabel("thread-1", "folder-Work");
+
+      expect(imapMoveMessages).toHaveBeenCalledWith(
+        mockImapConfig,
+        "INBOX",
+        [100, 200],
+        "Work",
+      );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+        "imap-acc-1-INBOX-200",
+      ]);
+    });
+
+    it("addLabel does not delete rows for messages already in the target folder", async () => {
+      vi.mocked(getLabelById).mockResolvedValue({
+        id: "folder-Work",
+        account_id: "acc-1",
+        name: "Work",
+        type: "user",
+        color: null,
+        imap_folder_path: "Work",
+        imap_special_use: null,
+      } as never);
+      vi.mocked(getMessagesForThread).mockResolvedValue([
+        { id: "imap-acc-1-Work-100" },
+      ] as never);
+
+      await provider.addLabel("thread-1", "folder-Work");
+
+      expect(imapMoveMessages).not.toHaveBeenCalled();
+      expect(deleteMessagesByAccountAndIds).not.toHaveBeenCalled();
+    });
+
+    it("addLabel skips messages living in Sent or Drafts", async () => {
+      vi.mocked(getLabelById).mockResolvedValue({
+        id: "folder-Work",
+        account_id: "acc-1",
+        name: "Work",
+        type: "user",
+        color: null,
+        imap_folder_path: "Work",
+        imap_special_use: null,
+      } as never);
+      vi.mocked(getMessagesForThread).mockResolvedValue([
+        { id: "imap-acc-1-INBOX-100" },
+        { id: "imap-acc-1-Sent Items-200" },
+        { id: "imap-acc-1-Drafts-300" },
+      ] as never);
+      vi.mocked(findSpecialFolder).mockImplementation(
+        async (_acc: string, use: string) =>
+          use === "\\Sent" ? "Sent Items" : "Drafts",
+      );
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+
+      await provider.addLabel("thread-1", "folder-Work");
+
+      expect(imapMoveMessages).toHaveBeenCalledWith(
+        mockImapConfig,
+        "INBOX",
+        [100],
+        "Work",
+      );
+      expect(deleteMessagesByAccountAndIds).toHaveBeenCalledWith("acc-1", [
+        "imap-acc-1-INBOX-100",
+      ]);
+    });
+
+    it("addLabel with no movable messages warns and does nothing", async () => {
       const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
-      await provider.addLabel("thread-1", "Label_1");
+      vi.mocked(getLabelById).mockResolvedValue({
+        id: "folder-Work",
+        account_id: "acc-1",
+        name: "Work",
+        type: "user",
+        color: null,
+        imap_folder_path: "Work",
+        imap_special_use: null,
+      } as never);
+      vi.mocked(getMessagesForThread).mockResolvedValue([
+        { id: "imap-acc-1-Sent Items-100" },
+      ] as never);
+      vi.mocked(findSpecialFolder).mockImplementation(
+        async (_acc: string, use: string) =>
+          use === "\\Sent" ? "Sent Items" : "Drafts",
+      );
+
+      await provider.addLabel("thread-1", "folder-Work");
+
+      expect(imapMoveMessages).not.toHaveBeenCalled();
+      expect(deleteMessagesByAccountAndIds).not.toHaveBeenCalled();
       expect(spy).toHaveBeenCalled();
+      spy.mockRestore();
+    });
+
+    it("addLabel warns for labels without a backing folder", async () => {
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(getLabelById).mockResolvedValue(null);
+
+      await provider.addLabel("thread-1", "Label_1");
+
+      expect(spy).toHaveBeenCalled();
+      expect(imapMoveMessages).not.toHaveBeenCalled();
+      expect(deleteMessagesByAccountAndIds).not.toHaveBeenCalled();
+      spy.mockRestore();
+    });
+
+    it("addLabel ignores virtual special-use folders (\\Flagged, \\All, \\Important)", async () => {
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(getLabelById).mockResolvedValue({
+        id: "STARRED",
+        account_id: "acc-1",
+        name: "Starred",
+        type: "system",
+        color: null,
+        imap_folder_path: "Flagged",
+        imap_special_use: "\\Flagged",
+      } as never);
+
+      await provider.addLabel("thread-1", "STARRED");
+
+      expect(spy).toHaveBeenCalled();
+      expect(imapMoveMessages).not.toHaveBeenCalled();
+      expect(deleteMessagesByAccountAndIds).not.toHaveBeenCalled();
+      spy.mockRestore();
+    });
+
+    it("addLabel tolerates label DB errors", async () => {
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(getLabelById).mockRejectedValue(new Error("db down"));
+
+      await provider.addLabel("thread-1", "folder-Work");
+
+      expect(spy).toHaveBeenCalled();
+      expect(imapMoveMessages).not.toHaveBeenCalled();
       spy.mockRestore();
     });
 
     it("removeLabel does not throw (warns instead)", async () => {
       const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
       await provider.removeLabel("thread-1", "Label_1");
+      expect(spy).toHaveBeenCalled();
+      spy.mockRestore();
+    });
+  });
+
+  describe("local row deletion after server moves", () => {
+    it("is non-fatal when the local delete fails", async () => {
+      vi.mocked(findSpecialFolder).mockResolvedValue("Archive");
+      vi.mocked(imapMoveMessages).mockResolvedValue(undefined);
+      vi.mocked(deleteMessagesByAccountAndIds).mockRejectedValue(
+        new Error("db locked"),
+      );
+      const spy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      // The server move already succeeded — the call must not throw.
+      await provider.archive("thread-1", ["imap-acc-1-INBOX-100"]);
+
+      expect(imapMoveMessages).toHaveBeenCalled();
       expect(spy).toHaveBeenCalled();
       spy.mockRestore();
     });

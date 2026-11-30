@@ -23,6 +23,18 @@ export async function getLabelsForAccount(
   );
 }
 
+export async function getLabelById(
+  accountId: string,
+  labelId: string,
+): Promise<DbLabel | null> {
+  const db = await getDb();
+  const rows = await db.select<DbLabel[]>(
+    "SELECT * FROM labels WHERE account_id = $1 AND id = $2",
+    [accountId, labelId],
+  );
+  return rows[0] ?? null;
+}
+
 export async function upsertLabel(label: {
   id: string;
   accountId: string;

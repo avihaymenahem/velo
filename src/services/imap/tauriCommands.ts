@@ -317,6 +317,25 @@ export async function imapRawFetchDiagnostic(
   return invoke<string>('imap_raw_fetch_diagnostic', { config, folder, uidRange });
 }
 
+/**
+ * Start (or refresh) a background IMAP IDLE watcher for an account.
+ * The Rust side emits `imap-new-mail` when the mailbox changes.
+ */
+export async function imapStartWatch(
+  config: ImapConfig,
+  accountId: string,
+  mailbox = 'INBOX',
+): Promise<void> {
+  return invoke<void>('imap_start_watch', { accountId, config, mailbox });
+}
+
+/**
+ * Stop the IMAP IDLE watcher for an account. Safe when none is running.
+ */
+export async function imapStopWatch(accountId: string): Promise<void> {
+  return invoke<void>('imap_stop_watch', { accountId });
+}
+
 // ---------- SMTP commands ----------
 
 /**

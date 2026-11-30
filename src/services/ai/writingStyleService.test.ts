@@ -13,6 +13,11 @@ vi.mock("./providerManager", () => ({
     complete: vi.fn().mockResolvedValue("Mocked AI response"),
     testConnection: vi.fn().mockResolvedValue(true),
   }),
+  getActiveProviderName: vi.fn().mockResolvedValue("claude"),
+}));
+
+vi.mock("@/services/db/aiAudit", () => ({
+  addAuditEntry: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@/services/db/aiCache", () => ({

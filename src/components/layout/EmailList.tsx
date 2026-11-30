@@ -59,6 +59,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   const clearMultiSelect = useThreadStore((s) => s.clearMultiSelect);
   const selectAll = useThreadStore((s) => s.selectAll);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const isImapAccount = useAccountStore(
+    (s) => s.accounts.find((a) => a.id === s.activeAccountId)?.provider === "imap",
+  );
   const activeLabel = useActiveLabel();
   const readFilter = useUIStore((s) => s.readFilter);
   const setReadFilter = useUIStore((s) => s.setReadFilter);
@@ -561,6 +564,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           activeCategory={activeCategory}
           onCategoryChange={setActiveCategory}
           unreadCounts={Object.fromEntries(categoryUnreadCounts)}
+          aiGenerated={isImapAccount}
         />
       )}
 
@@ -756,7 +760,7 @@ function EmptyStateForContext({
     return <EmptyState icon={Filter} title={t("No {filter} emails", { filter: filterName })} subtitle={t("Try changing the filter")} />;
   }
   if (!activeAccountId) {
-    return <EmptyState illustration={NoAccountIllustration} title={t("No account connected")} subtitle={t("Add a Gmail account to get started")} />;
+    return <EmptyState illustration={NoAccountIllustration} title={t("No account connected")} subtitle={t("Add an email account to get started")} />;
   }
 
   switch (activeLabel) {

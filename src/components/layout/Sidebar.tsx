@@ -46,6 +46,7 @@ import {
 import { useTaskStore } from "@/stores/taskStore";
 import { useT } from "@/i18n";
 import { getNeedsActionUnreadCount } from "@/services/db/threadPriorities";
+import { getUnreadInboxCountForAccount } from "@/services/db/threads";
 
 interface SidebarProps {
   collapsed: boolean;
@@ -124,6 +125,7 @@ function DroppableLabelItem({
   onClick,
   onContextMenu,
   onEditClick,
+  canEdit = true,
 }: {
   label: Label;
   isActive: boolean;
@@ -131,6 +133,7 @@ function DroppableLabelItem({
   onClick: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
   onEditClick: () => void;
+  canEdit?: boolean;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: label.id });
   const t = useT();
@@ -177,16 +180,18 @@ function DroppableLabelItem({
             <Tag size={14} className="shrink-0" />
           )}
           <span className="flex-1 truncate">{label.name}</span>
-          <span
-            role="button"
-            tabIndex={0}
-            onClick={(e) => { e.stopPropagation(); onEditClick(); }}
-            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onEditClick(); } }}
-            className="opacity-0 group-hover:opacity-100 p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-opacity"
-            title={t("Edit label")}
-          >
-            <Pencil size={12} />
-          </span>
+          {canEdit && (
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={(e) => { e.stopPropagation(); onEditClick(); }}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onEditClick(); } }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-opacity"
+              title={t("Edit label")}
+            >
+              <Pencil size={12} />
+            </span>
+          )}
         </>
       )}
     </button>
@@ -221,6 +226,9 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
   const activeCategory = useActiveCategory();
   const openComposer = useComposerStore((s) => s.openComposer);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const isImapAccount = useAccountStore(
+    (s) => s.accounts.find((a) => a.id === s.activeAccountId)?.provider === "imap",
+  );
   const labels = useLabelStore((s) => s.labels);
   const loadLabels = useLabelStore((s) => s.loadLabels);
   const deleteLabel = useLabelStore((s) => s.deleteLabel);
@@ -297,6 +305,9 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
           getNeedsActionUnreadCount(activeAccountId)
             .then(setNeedsActionCount)
             .catch(() => {});
+          getUnreadInboxCountForAccount(activeAccountId)
+            .then(setInboxUnreadCount)
+            .catch(() => {});
         }
         useUIStore.getState().setSyncingFolder(null);
       }, 500);
@@ -332,10 +343,15 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
     e.preventDefault();
     openMenu("sidebarLabel", { x: e.clientX, y: e.clientY }, {
       labelId,
-      onEdit: () => handleEditLabel(labelId),
-      onDelete: () => handleDeleteLabel(labelId),
+      // IMAP folders are managed on the server — no local edit/delete
+      ...(isImapAccount
+        ? {}
+        : {
+            onEdit: () => handleEditLabel(labelId),
+            onDelete: () => handleDeleteLabel(labelId),
+          }),
     });
-  }, [openMenu, handleEditLabel, handleDeleteLabel]);
+  }, [openMenu, handleEditLabel, handleDeleteLabel, isImapAccount]);
 
   const handleAddLabel = useCallback(() => {
     setEditingLabelId(null);
@@ -347,14 +363,21 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
   // Needs-action unread count (urgent/action threads in inbox)
   const [needsActionCount, setNeedsActionCount] = useState(0);
 
+  // Inbox unread count for the active account
+  const [inboxUnreadCount, setInboxUnreadCount] = useState(0);
+
   useEffect(() => {
     if (!activeAccountId) {
       setNeedsActionCount(0);
+      setInboxUnreadCount(0);
       return;
     }
     getNeedsActionUnreadCount(activeAccountId)
       .then(setNeedsActionCount)
       .catch(() => setNeedsActionCount(0));
+    getUnreadInboxCountForAccount(activeAccountId)
+      .then(setInboxUnreadCount)
+      .catch(() => setInboxUnreadCount(0));
   }, [activeAccountId]);
 
   const handleAddSmartFolder = useCallback(() => {
@@ -410,6 +433,11 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                     )}
                     {!collapsed && (
                       <span className="flex-1 truncate">{t(item.label)}</span>
+                    )}
+                    {isInbox && inboxUnreadCount > 0 && !collapsed && (
+                      <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 rounded-full leading-normal">
+                        {inboxUnreadCount}
+                      </span>
                     )}
                     {item.id === "tasks" && taskIncompleteCount > 0 && !collapsed && (
                       <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 rounded-full leading-normal">
@@ -539,15 +567,17 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
             {!collapsed && (
               <div className="flex items-center justify-between px-3 pt-4 pb-1">
                 <span className="text-xs font-medium text-sidebar-text/60 uppercase tracking-wider">
-                  {t("Labels")}
+                  {isImapAccount ? t("Folders") : t("Labels")}
                 </span>
-                <button
-                  onClick={handleAddLabel}
-                  className="p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-colors"
-                  title={t("Add label")}
-                >
-                  <Plus size={14} />
-                </button>
+                {!isImapAccount && (
+                  <button
+                    onClick={handleAddLabel}
+                    className="p-0.5 text-sidebar-text/40 hover:text-sidebar-text transition-colors"
+                    title={t("Add label")}
+                  >
+                    <Plus size={14} />
+                  </button>
+                )}
               </div>
             )}
             {/* Always-visible labels */}
@@ -560,6 +590,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                   onClick={() => navigateToLabel(label.id)}
                   onContextMenu={(e) => handleLabelContextMenu(e, label.id)}
                   onEditClick={() => handleEditLabel(label.id)}
+                  canEdit={!isImapAccount}
                 />
                 {editingLabelId === label.id && activeAccountId && !collapsed && (
                   <LabelForm
@@ -584,6 +615,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                         onClick={() => navigateToLabel(label.id)}
                         onContextMenu={(e) => handleLabelContextMenu(e, label.id)}
                         onEditClick={() => handleEditLabel(label.id)}
+                        canEdit={!isImapAccount}
                       />
                       {editingLabelId === label.id && activeAccountId && !collapsed && (
                         <LabelForm

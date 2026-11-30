@@ -1,4 +1,5 @@
 use crate::imap::client as imap_client;
+use crate::imap::idle::{self as imap_idle, Watchers};
 use crate::imap::pool as imap_pool;
 use crate::imap::types::{
     DeltaCheckRequest, DeltaCheckResult, ImapConfig, ImapFetchResult, ImapFolder,
@@ -6,6 +7,7 @@ use crate::imap::types::{
 };
 use crate::smtp::client as smtp_client;
 use crate::smtp::types::{SmtpConfig, SmtpSendResult};
+use tauri::{AppHandle, State};
 
 // ---------- IMAP commands ----------
 
@@ -286,6 +288,57 @@ pub async fn imap_delta_check(
     let result = imap_client::delta_check_folders(&mut session, &folders).await;
     imap_pool::release(&config, session, result.is_ok()).await;
     result
+}
+
+// ---------- IMAP IDLE watch commands ----------
+
+/// Start (or refresh) a background IDLE watcher for one account + mailbox.
+/// The watcher emits `imap-new-mail` when the mailbox changes; the frontend
+/// then runs the normal delta sync. No-op if a watcher is already running.
+#[tauri::command]
+pub async fn imap_start_watch(
+    app: AppHandle,
+    watchers: State<'_, Watchers>,
+    account_id: String,
+    config: ImapConfig,
+    mailbox: Option<String>,
+) -> Result<(), String> {
+    let mailbox = mailbox.unwrap_or_else(|| "INBOX".to_string());
+
+    {
+        let guard = watchers
+            .0
+            .lock()
+            .map_err(|_| "watcher registry lock poisoned".to_string())?;
+        if let Some(existing) = guard.get(&account_id) {
+            if !existing.inner().is_finished() {
+                return Ok(());
+            }
+        }
+    }
+
+    let handle = imap_idle::spawn_watch(app, account_id.clone(), config, mailbox);
+    let mut guard = watchers
+        .0
+        .lock()
+        .map_err(|_| "watcher registry lock poisoned".to_string())?;
+    if let Some(old) = guard.insert(account_id, handle) {
+        old.abort();
+    }
+    Ok(())
+}
+
+/// Stop the IDLE watcher for an account. Safe to call when none is running.
+#[tauri::command]
+pub fn imap_stop_watch(watchers: State<'_, Watchers>, account_id: String) -> Result<(), String> {
+    let mut guard = watchers
+        .0
+        .lock()
+        .map_err(|_| "watcher registry lock poisoned".to_string())?;
+    if let Some(handle) = guard.remove(&account_id) {
+        handle.abort();
+    }
+    Ok(())
 }
 
 // ---------- SMTP commands ----------

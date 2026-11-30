@@ -1,7 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Sparkles, RefreshCw } from "lucide-react";
 import { isAiAvailable } from "@/services/ai/providerManager";
-import { generateSmartReplies } from "@/services/ai/aiService";
+import { generateSmartReplies, privacyBadgeLabel } from "@/services/ai/aiService";
+import type { DataLevel } from "@/services/ai/llmGateway";
 import { deleteAiCache } from "@/services/db/aiCache";
 import { useComposerStore } from "@/stores/composerStore";
 import type { DbMessage } from "@/services/db/messages";
@@ -17,6 +18,7 @@ interface SmartReplySuggestionsProps {
 export function SmartReplySuggestions({ threadId, accountId, messages, noReply }: SmartReplySuggestionsProps) {
   const t = useT();
   const [replies, setReplies] = useState<string[] | null>(null);
+  const [meta, setMeta] = useState<{ level: DataLevel; redactionCount: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [available, setAvailable] = useState(false);
   const checkedRef = useRef(false);
@@ -35,7 +37,8 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
     setLoading(true);
     try {
       const result = await generateSmartReplies(threadId, accountId, messages);
-      setReplies(result);
+      setReplies(result.value);
+      setMeta(result.level ? { level: result.level, redactionCount: result.redactionCount } : null);
     } catch (err) {
       console.error("Failed to generate smart replies:", err);
     } finally {
@@ -53,10 +56,12 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
   const handleRefresh = useCallback(async () => {
     await deleteAiCache(accountId, threadId, "smart_replies");
     setReplies(null);
+    setMeta(null);
     setLoading(true);
     try {
       const result = await generateSmartReplies(threadId, accountId, messages);
-      setReplies(result);
+      setReplies(result.value);
+      setMeta(result.level ? { level: result.level, redactionCount: result.redactionCount } : null);
     } catch (err) {
       console.error("Failed to refresh smart replies:", err);
     } finally {
@@ -86,6 +91,11 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
       <div className="flex items-center gap-2 mb-2">
         <Sparkles size={14} className="text-accent shrink-0" />
         <span className="text-xs font-medium text-accent flex-1">{t("Quick Replies")}</span>
+        {meta && (
+          <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/20 shrink-0">
+            {privacyBadgeLabel(meta.level, meta.redactionCount, t)}
+          </span>
+        )}
         <button
           onClick={handleRefresh}
           className="p-0.5 text-text-tertiary hover:text-accent transition-colors"

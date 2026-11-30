@@ -117,6 +117,8 @@ pub fn run() {
             commands::imap_sync_folder,
             commands::imap_raw_fetch_diagnostic,
             commands::imap_delta_check,
+            commands::imap_start_watch,
+            commands::imap_stop_watch,
             commands::smtp_send_email,
             commands::smtp_test_connection,
         ])
@@ -138,6 +140,9 @@ pub fn run() {
             // Initialise the SQLite writer/reader pools (single-writer WAL).
             let db_state = db::init(app.handle())?;
             app.manage(db_state);
+
+            // Registry of IMAP IDLE watcher tasks (see imap/idle.rs).
+            app.manage(imap::idle::Watchers::default());
 
             // Reclaim transactions left pinned by a dropped/hung frontend call even
             // when no new commands arrive, so the single writer can never wedge.

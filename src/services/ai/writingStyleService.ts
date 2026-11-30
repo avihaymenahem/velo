@@ -1,5 +1,3 @@
-import { getActiveProvider } from "./providerManager";
-import { AiError } from "./errors";
 import { getAiCache, setAiCache, deleteAiCache } from "@/services/db/aiCache";
 import {
   getWritingStyleProfile,
@@ -10,23 +8,11 @@ import { getRecentSentMessages, type DbMessage } from "@/services/db/messages";
 import { getAccount } from "@/services/db/accounts";
 import { getSetting } from "@/services/db/settings";
 import { WRITING_STYLE_ANALYSIS_PROMPT, AUTO_DRAFT_REPLY_PROMPT } from "./prompts";
+import { callLlm } from "./llmGateway";
+import { getActiveProvider } from "./providerManager";
 
-async function callAi(systemPrompt: string, userContent: string): Promise<string> {
-  try {
-    const provider = await getActiveProvider();
-    return await provider.complete({ systemPrompt, userContent });
-  } catch (err) {
-    if (err instanceof AiError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("401") || message.includes("authentication")) {
-      throw new AiError("AUTH_ERROR", "Invalid API key");
-    }
-    if (message.includes("429") || message.includes("rate")) {
-      throw new AiError("RATE_LIMITED", "Rate limited — please try again shortly");
-    }
-    throw new AiError("NETWORK_ERROR", message);
-  }
-}
+// All AI requests go through callLlm — the privacy choke point that applies
+// the local redaction engine and per-feature data levels before sending.
 
 /**
  * Analyze writing style from sent email samples.
@@ -39,7 +25,10 @@ export async function analyzeWritingStyle(samples: DbMessage[]): Promise<string>
     })
     .join("\n\n");
 
-  return callAi(WRITING_STYLE_ANALYSIS_PROMPT, formatted.slice(0, 8000));
+  const result = await callLlm("writing_style", WRITING_STYLE_ANALYSIS_PROMPT, {
+    body: formatted.slice(0, 8000),
+  });
+  return result.text;
 }
 
 /**
@@ -116,16 +105,16 @@ export async function generateAutoDraft(
   // Build the prompt
   const subject = messages[0]?.subject ?? "No subject";
   const threadContent = formatThreadForDraft(messages);
-  const styleSection = styleProfile
-    ? `\n\nUser's writing style:\n${styleProfile}`
-    : "";
+  const styleSection = styleProfile ? `User's writing style:\n${styleProfile}` : undefined;
 
-  const userContent = `<email_content>Subject: ${subject}\n\n${threadContent}</email_content>${styleSection}`.slice(
-    0,
-    6000,
-  );
-
-  const draft = await callAi(AUTO_DRAFT_REPLY_PROMPT, userContent);
+  const draft = (
+    await callLlm("auto_draft", AUTO_DRAFT_REPLY_PROMPT, {
+      // The style profile is derived from the user's own writing — safe as
+      // always-sent context; the thread body is what the level applies to.
+      meta: styleSection,
+      body: `<email_content>Subject: ${subject}\n\n${threadContent}</email_content>`.slice(0, 6000),
+    })
+  ).text;
 
   // Cache the result
   await setAiCache(accountId, threadId, cacheType, draft);

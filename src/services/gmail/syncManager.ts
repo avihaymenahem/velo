@@ -5,6 +5,8 @@ import { getSetting } from "../db/settings";
 import { getThreadCountForAccount, deleteAllThreadsForAccount } from "../db/threads";
 import { deleteAllMessagesForAccount } from "../db/messages";
 import { imapInitialSync, imapDeltaSync } from "../imap/imapSync";
+import { buildImapConfig } from "../imap/imapConfigBuilder";
+import { imapStartWatch, imapStopWatch } from "../imap/tauriCommands";
 import { clearAllFolderSyncStates } from "../db/folderSyncState";
 import { ensureFreshToken } from "../oauth/oauthTokenManager";
 import { hasCalendarSupport, getCalendarProvider } from "../calendar/providerFactory";
@@ -361,6 +363,88 @@ export function stopBackgroundSync(): void {
   if (syncTimer) {
     clearInterval(syncTimer);
     syncTimer = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// IMAP IDLE push watchers
+//
+// Background polling stays in place as a safety net; the watcher makes new
+// mail arrive near-instantly by emitting `imap-new-mail` from Rust. We debounce
+// bursts (a single delivery can raise several server responses) and reuse the
+// existing `syncAccount` delta path.
+// ---------------------------------------------------------------------------
+
+let idleUnlisten: (() => void) | null = null;
+const idleStartedAccountIds = new Set<string>();
+const idleDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const IDLE_DEBOUNCE_MS = 800;
+
+interface NewMailPayload {
+  accountId?: string;
+  mailbox?: string;
+}
+
+async function ensureIdleListener(): Promise<void> {
+  if (idleUnlisten) return;
+  const { listen } = await import("@tauri-apps/api/event");
+  idleUnlisten = await listen<NewMailPayload>("imap-new-mail", (event) => {
+    const accountId = event.payload?.accountId;
+    if (!accountId) return;
+    const existing = idleDebounceTimers.get(accountId);
+    if (existing) clearTimeout(existing);
+    idleDebounceTimers.set(
+      accountId,
+      setTimeout(() => {
+        idleDebounceTimers.delete(accountId);
+        void syncAccount(accountId);
+      }, IDLE_DEBOUNCE_MS),
+    );
+  });
+}
+
+/**
+ * Start an IDLE watcher for every active IMAP account. Gmail/CalDAV accounts
+ * are skipped — they keep using the existing polling path until push support
+ * is added. Safe to call repeatedly: Rust ignores an already-running watcher.
+ */
+export async function startIdleWatchers(accountIds: string[]): Promise<void> {
+  try {
+    await ensureIdleListener();
+    for (const accountId of accountIds) {
+      try {
+        const account = await getAccount(accountId);
+        if (!account || account.provider !== "imap" || !account.imap_host) continue;
+        const config = buildImapConfig(account);
+        await imapStartWatch(config, accountId);
+        idleStartedAccountIds.add(accountId);
+      } catch (err) {
+        console.warn(`Failed to start IMAP IDLE watcher for ${accountId}:`, err);
+      }
+    }
+  } catch (err) {
+    console.warn("Failed to initialise IMAP IDLE watchers:", err);
+  }
+}
+
+/** Stop all IDLE watchers and clear the event listener. */
+export async function stopIdleWatchers(): Promise<void> {
+  for (const timer of idleDebounceTimers.values()) clearTimeout(timer);
+  idleDebounceTimers.clear();
+  try {
+    for (const accountId of idleStartedAccountIds) {
+      try {
+        await imapStopWatch(accountId);
+      } catch {
+        /* watcher may already be gone */
+      }
+    }
+  } finally {
+    idleStartedAccountIds.clear();
+    if (idleUnlisten) {
+      idleUnlisten();
+      idleUnlisten = null;
+    }
   }
 }
 

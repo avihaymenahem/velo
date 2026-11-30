@@ -63,6 +63,7 @@ import {
   Tags,
   FolderInput,
   Flag,
+  EyeOff,
 } from "lucide-react";
 
 // ---------- Types ----------
@@ -354,7 +355,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Undo send",
         summary: "Brief window to cancel a sent email.",
         description:
-          "After you hit send, a toast notification appears with an \"Undo\" button. Click it to cancel the send before the email is actually delivered. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email is queued locally but not yet sent to Gmail's servers. Once the window expires, the email is sent and cannot be recalled.",
+          "After you hit send, a toast notification appears with an \"Undo\" button. Click it to cancel the send before the email is actually delivered. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email is queued locally but not yet sent to the mail server. Once the window expires, the email is sent and cannot be recalled.",
         tips: [
           { text: "Set the undo delay (5-30 seconds) in Settings > Composing." },
           { text: "The undo toast appears at the bottom of the screen after sending." },
@@ -920,6 +921,23 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         ],
         relatedSettingsTab: "ai",
       },
+      {
+        id: "ai-data-privacy",
+        icon: EyeOff,
+        title: "AI data privacy",
+        summary: "Control exactly what email content leaves your machine.",
+        description:
+          "Every AI request passes through a privacy gate that decides how much of an email is sent. L0 sends only the sender and subject, L1 sends the body with sensitive values (API keys, verification codes, ID and card numbers, phone numbers) masked locally first, and L2 sends the full text. Background automations like auto-sorting only ever see metadata, reading features like summaries send redacted bodies, and text you wrote yourself goes as-is. A small badge on summaries and smart replies shows which level was used, and every request is recorded in a local audit log you can review.",
+        tips: [
+          { text: "Set a global level and per-feature overrides in Settings > AI > AI Data Privacy." },
+          { text: "L0 · Metadata only — the AI sees just sender and subject, no body." },
+          { text: "L1 · Redacted — sensitive values are masked on your machine before anything is sent." },
+          { text: "The badge next to summaries and smart replies shows the level and how many items were redacted." },
+          { text: "Add custom sensitive terms (names, project codes) to always mask them too." },
+          { text: "The AI request log records every call — feature, level, destination — but never the content itself." },
+        ],
+        relatedSettingsTab: "ai",
+      },
     ],
   },
   {
@@ -1384,6 +1402,11 @@ export const CONTEXTUAL_TIPS: Record<string, ContextualTip> = {
   "ai-provider": {
     title: "AI provider",
     body: "Choose between Claude, OpenAI, or Gemini. Bring your own API key — your data is sent directly to the provider, never through a middleman.",
+    helpTopic: "ai-features",
+  },
+  "ai-data-privacy": {
+    title: "AI data privacy",
+    body: "L0 sends only sender and subject, L1 sends the body with sensitive values masked locally first, and L2 sends the full text. Every request is recorded in the local AI request log.",
     helpTopic: "ai-features",
   },
   "search-operators": {

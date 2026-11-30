@@ -47,6 +47,7 @@ import { SubscriptionManager } from "./SubscriptionManager";
 import { SmartFolderEditor } from "./SmartFolderEditor";
 import { QuickStepEditor } from "./QuickStepEditor";
 import { SmartLabelEditor } from "./SmartLabelEditor";
+import { AiPrivacySettings } from "./AiPrivacySettings";
 import { SHORTCUTS, getDefaultKeyMap } from "@/constants/shortcuts";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { COLOR_THEMES } from "@/constants/themes";
@@ -100,6 +101,8 @@ export function SettingsPage() {
   const reduceMotion = useUIStore((s) => s.reduceMotion);
   const setReduceMotion = useUIStore((s) => s.setReduceMotion);
   const accounts = useAccountStore((s) => s.accounts);
+  const isImapActiveAccount =
+    accounts.find((a) => a.isActive)?.provider === "imap";
   const removeAccountFromStore = useAccountStore((s) => s.removeAccount);
   const { tab } = useParams({ strict: false }) as { tab?: string };
   const activeTab = (tab && tabs.some((t) => t.id === tab) ? tab : "general") as SettingsTab;
@@ -1024,12 +1027,20 @@ export function SettingsPage() {
 
               {activeTab === "mail-rules" && (
                 <>
-                  <Section title={t("Labels")}>
-                    <p className="text-xs text-text-tertiary mb-3">
-                      {t("Create, rename, recolor, delete, or reorder your Gmail labels.")}
-                    </p>
-                    <LabelEditor />
-                  </Section>
+                  {isImapActiveAccount ? (
+                    <Section title={t("Labels")}>
+                      <p className="text-xs text-text-tertiary mb-3">
+                        {t("IMAP accounts organize mail with server folders. Create, rename, or delete folders directly on your mail server — in the app, drag threads onto a folder in the sidebar to move them.")}
+                      </p>
+                    </Section>
+                  ) : (
+                    <Section title={t("Labels")}>
+                      <p className="text-xs text-text-tertiary mb-3">
+                        {t("Create, rename, recolor, delete, or reorder your Gmail labels.")}
+                      </p>
+                      <LabelEditor />
+                    </Section>
+                  )}
 
                   <Section title={t("Filters")}>
                     <p className="text-xs text-text-tertiary mb-3">
@@ -1827,6 +1838,8 @@ export function SettingsPage() {
                     />
                   </Section>
 
+                  <AiPrivacySettings />
+
                   <Section title={t("Auto-Draft Replies")}>
                     <ToggleRow
                       label={t("Auto-draft replies")}
@@ -1887,7 +1900,7 @@ export function SettingsPage() {
 
                   <Section title={t("Categories")}>
                     <p className="text-xs text-text-tertiary mb-1">
-                      {t("Incoming emails are automatically sorted using rule-based heuristics (Gmail labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.")}
+                      {t("Incoming emails are automatically sorted using rule-based heuristics (labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.")}
                     </p>
                     <p className="text-xs text-text-tertiary mb-3">
                       {t("Enable auto-archive to skip the inbox for specific categories.")}

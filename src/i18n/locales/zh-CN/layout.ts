@@ -3,6 +3,8 @@
  */
 export const layout: Record<string, string> = {
   "Edit label": "编辑标签",
+  "Folders": "文件夹",
+  "AI-sorted categories": "AI 智能分类",
   "Switch to unified inbox": "切换到统一收件箱",
   "Switch to split inbox": "切换到分类收件箱",
   "Smart Folders": "智能文件夹",

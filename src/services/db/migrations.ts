@@ -822,6 +822,27 @@ const MIGRATIONS = [
         WHERE key = 'sync_period_days' AND value = '365';
     `,
   },
+  {
+    version: 27,
+    description: "AI privacy: local audit log for outbound AI requests",
+    sql: `
+      -- One row per outbound AI request (llmGateway), success or failure.
+      -- Records what left the machine — never message content itself.
+      CREATE TABLE IF NOT EXISTS ai_audit_log (
+        id TEXT PRIMARY KEY,
+        feature TEXT NOT NULL,
+        data_level TEXT NOT NULL,
+        redaction_count INTEGER NOT NULL DEFAULT 0,
+        destination TEXT NOT NULL,
+        is_local INTEGER NOT NULL DEFAULT 0,
+        chars_sent INTEGER NOT NULL DEFAULT 0,
+        success INTEGER NOT NULL DEFAULT 1,
+        error TEXT,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_audit_log_created ON ai_audit_log(created_at);
+    `,
+  },
 ];
 
 /**

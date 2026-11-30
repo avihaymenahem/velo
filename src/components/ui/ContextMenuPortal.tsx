@@ -147,21 +147,29 @@ function SidebarLabelMenu({
       icon: RefreshCw,
       action: handleSync,
     },
-    { id: "sep-sync", label: "", separator: true },
-    {
-      id: "edit-label",
-      label: t("Edit label"),
-      icon: Pencil,
-      action: () => onEdit?.(),
-    },
-    {
-      id: "delete-label",
-      label: t("Delete label"),
-      icon: Trash2,
-      danger: true,
-      action: () => onDelete?.(),
-    },
   ];
+
+  // Gmail labels support local edit/delete; other providers omit them
+  if (onEdit || onDelete) {
+    items.push({ id: "sep-sync", label: "", separator: true });
+    if (onEdit) {
+      items.push({
+        id: "edit-label",
+        label: t("Edit label"),
+        icon: Pencil,
+        action: () => onEdit(),
+      });
+    }
+    if (onDelete) {
+      items.push({
+        id: "delete-label",
+        label: t("Delete label"),
+        icon: Trash2,
+        danger: true,
+        action: () => onDelete(),
+      });
+    }
+  }
 
   return <ContextMenu items={items} position={position} onClose={onClose} />;
 }

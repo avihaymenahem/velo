@@ -6,10 +6,10 @@ import {
 } from "./providerManager";
 import { getAiCache, setAiCache } from "@/services/db/aiCache";
 import { getSetting } from "@/services/db/settings";
-import { AiError } from "./errors";
 import type { DbMessage } from "@/services/db/messages";
 import type { DecisionClient, DecisionQuestion } from "./types";
-import { t } from "@/i18n";
+import { callLlm, type DataLevel } from "./llmGateway";
+import type { TFunction } from "@/i18n";
 import {
   SUMMARIZE_PROMPT,
   COMPOSE_PROMPT,
@@ -26,42 +26,12 @@ import {
   DIGEST_PROMPT,
 } from "./prompts";
 
-/** Global timeout for a single AI call — keeps hung endpoints from blocking the chain. */
-const AI_TIMEOUT_MS = 120_000;
-
-async function callAi(systemPrompt: string, userContent: string): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
-  try {
-    const provider = await getActiveProvider();
-    // Race: guarantees rejection even if a provider ignores the signal.
-    return await Promise.race([
-      provider.complete({ systemPrompt, userContent, signal: controller.signal }),
-      new Promise<never>((_, reject) => {
-        controller.signal.addEventListener(
-          "abort",
-          () => reject(new AiError("TIMEOUT", t("AI request timed out"))),
-          { once: true },
-        );
-      }),
-    ]);
-  } catch (err) {
-    if (err instanceof AiError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (controller.signal.aborted) {
-      throw new AiError("TIMEOUT", t("AI request timed out"));
-    }
-    if (message.includes("401") || message.includes("authentication")) {
-      throw new AiError("AUTH_ERROR", t("Invalid API key"));
-    }
-    if (message.includes("429") || message.includes("rate")) {
-      throw new AiError("RATE_LIMITED", t("Rate limited — please try again shortly"));
-    }
-    throw new AiError("NETWORK_ERROR", message);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+/**
+ * All AI requests in this module go through callLlm (./llmGateway) — the
+ * single privacy choke point that applies the local redaction engine and
+ * the per-feature data level (L0 metadata / L1 redacted body / L2 full)
+ * before anything leaves the machine, and writes the local audit log.
+ */
 
 function formatMessageForSummary(msg: DbMessage): string {
   const from = msg.from_name
@@ -76,27 +46,55 @@ function formatMessageForSummary(msg: DbMessage): string {
   return `<email_content>From: ${from}\nDate: ${date}\n\n${body}</email_content>`;
 }
 
+/** Result of an AI call that surfaces its privacy level to the UI. */
+export interface AiContentResult<T> {
+  value: T;
+  /** Data level actually used, or null when served from the local cache. */
+  level: DataLevel | null;
+  /** Number of sensitive values masked at L1 (0 at L0/L2 or from cache). */
+  redactionCount: number;
+}
+
+/** Short badge text describing what an AI feature actually sent. */
+export function privacyBadgeLabel(
+  level: DataLevel,
+  redactionCount: number,
+  t: TFunction,
+): string {
+  if (level === "L0") return t("L0 · Metadata only");
+  if (level === "L2") return t("L2 · Full body");
+  return redactionCount > 0
+    ? t("L1 · Redacted ({count})", { count: redactionCount })
+    : t("L1 · Redacted");
+}
+
 export async function summarizeThread(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
-): Promise<string> {
+): Promise<AiContentResult<string>> {
   // Check cache first
   const cached = await getAiCache(accountId, threadId, "summary");
-  if (cached) return cached;
+  if (cached) return { value: cached, level: null, redactionCount: 0 };
 
   const subject = messages[0]?.subject ?? "No subject";
+  const meta =
+    `Subject: ${subject}\n` +
+    messages
+      .map((m) => `From: ${m.from_name ?? m.from_address ?? "unknown"}`)
+      .join("\n");
   const formatted = messages.map(formatMessageForSummary).join("\n---\n");
   const combined = `Subject: ${subject}\n\n${formatted}`.slice(0, 6000);
-  const summary = await callAi(SUMMARIZE_PROMPT, combined);
+  const result = await callLlm("summary", SUMMARIZE_PROMPT, { meta, body: combined });
 
   // Cache the result
-  await setAiCache(accountId, threadId, "summary", summary);
-  return summary;
+  await setAiCache(accountId, threadId, "summary", result.text);
+  return { value: result.text, level: result.level, redactionCount: result.redactionCount };
 }
 
 export async function composeFromPrompt(instructions: string): Promise<string> {
-  return callAi(COMPOSE_PROMPT, instructions);
+  const result = await callLlm("compose", COMPOSE_PROMPT, { body: instructions });
+  return result.text;
 }
 
 export async function generateReply(
@@ -104,10 +102,10 @@ export async function generateReply(
   instructions?: string,
 ): Promise<string> {
   const combined = messagesText.join("\n---\n").slice(0, 4000);
-  const userContent = instructions
-    ? `<email_content>${combined}</email_content>\n\nInstructions: ${instructions}`
-    : `<email_content>${combined}</email_content>`;
-  return callAi(REPLY_PROMPT, userContent);
+  const body = `<email_content>${combined}</email_content>`;
+  const meta = instructions ? `Instructions: ${instructions}` : undefined;
+  const result = await callLlm("reply", REPLY_PROMPT, { meta, body });
+  return result.text;
 }
 
 export type TransformType = "improve" | "shorten" | "formalize";
@@ -121,19 +119,20 @@ export async function transformText(
     shorten: SHORTEN_PROMPT,
     formalize: FORMALIZE_PROMPT,
   };
-  return callAi(prompts[type], text);
+  const result = await callLlm("transform", prompts[type], { body: text });
+  return result.text;
 }
 
 export async function generateSmartReplies(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
-): Promise<string[]> {
+): Promise<AiContentResult<string[]>> {
   // Check cache first
   const cached = await getAiCache(accountId, threadId, "smart_replies");
   if (cached) {
     try {
-      return JSON.parse(cached) as string[];
+      return { value: JSON.parse(cached) as string[], level: null, redactionCount: 0 };
     } catch {
       // Corrupted cache, regenerate
     }
@@ -141,18 +140,20 @@ export async function generateSmartReplies(
 
   const formatted = messages.map(formatMessageForSummary).join("\n---\n");
   const combined = formatted.slice(0, 4000);
-  const result = await callAi(SMART_REPLY_PROMPT, `<email_content>${combined}</email_content>`);
+  const result = await callLlm("smart_replies", SMART_REPLY_PROMPT, {
+    body: `<email_content>${combined}</email_content>`,
+  });
 
   // Parse JSON array from response
   let replies: string[];
   try {
     // Extract JSON array from the response (handle potential markdown wrapping)
     // Use non-greedy match to avoid capturing extra content
-    const jsonMatch = result.match(/\[[\s\S]*?\]/);
-    replies = jsonMatch ? JSON.parse(jsonMatch[0]) as string[] : [result];
+    const jsonMatch = result.text.match(/\[[\s\S]*?\]/);
+    replies = jsonMatch ? JSON.parse(jsonMatch[0]) as string[] : [result.text];
   } catch {
     // If parsing fails, split by newlines as fallback
-    replies = result
+    replies = result.text
       .split("\n")
       .map((l) => l.replace(/^\d+\.\s*/, "").trim())
       .filter(Boolean)
@@ -170,7 +171,7 @@ export async function generateSmartReplies(
 
   // Cache the result
   await setAiCache(accountId, threadId, "smart_replies", JSON.stringify(replies));
-  return replies;
+  return { value: replies, level: result.level, redactionCount: result.redactionCount };
 }
 
 export async function askInbox(
@@ -178,8 +179,10 @@ export async function askInbox(
   _accountId: string,
   context: string,
 ): Promise<string> {
-  const userContent = `<email_content>${context}</email_content>\n\nQuestion: ${question}`;
-  return callAi(ASK_INBOX_PROMPT, userContent);
+  const meta = `Question: ${question}`;
+  const body = `<email_content>${context}</email_content>`;
+  const result = await callLlm("ask_inbox", ASK_INBOX_PROMPT, { meta, body });
+  return result.text;
 }
 
 /**
@@ -260,13 +263,23 @@ const JET_PRIORITY_QUESTION: DecisionQuestion = {
 const VALID_CATEGORIES = new Set(["Primary", "Updates", "Promotions", "Social", "Newsletters"]);
 
 async function categorizeThreadsWithLlm(threads: JetThreadInput[]): Promise<Map<string, string>> {
-  const input = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
-    .join("\n");
+  // Metadata lines are always sent (even at L0); the full lines below carry
+  // the snippets and are dropped or redacted per the feature's data level.
+  const metaLines = threads.map(
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}</email_content>`,
+  );
+  const fullLines = threads.map(
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`,
+  );
 
   const validThreadIds = new Set(threads.map((t) => t.id));
 
-  const result = await callAi(CATEGORIZE_PROMPT, input);
+  const result = (
+    await callLlm("auto_categorize", CATEGORIZE_PROMPT, {
+      meta: metaLines.join("\n"),
+      body: fullLines.join("\n"),
+    })
+  ).text;
   const categories = new Map<string, string>();
 
   for (const line of result.split("\n")) {
@@ -356,13 +369,23 @@ const VALID_PRIORITIES = new Set(["urgent", "action", "fyi", "low"]);
 async function prioritizeThreadsWithLlm(
   threads: JetThreadInput[],
 ): Promise<Map<string, { priority: string; reason: string | null }>> {
-  const input = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
-    .join("\n");
+  // Metadata lines are always sent (even at L0); the full lines below carry
+  // the snippets and are dropped or redacted per the feature's data level.
+  const metaLines = threads.map(
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}</email_content>`,
+  );
+  const fullLines = threads.map(
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`,
+  );
 
   const validThreadIds = new Set(threads.map((t) => t.id));
 
-  const result = await callAi(PRIORITIZE_PROMPT, input);
+  const result = (
+    await callLlm("auto_prioritize", PRIORITIZE_PROMPT, {
+      meta: metaLines.join("\n"),
+      body: fullLines.join("\n"),
+    })
+  ).text;
   const priorities = new Map<string, { priority: string; reason: string | null }>();
 
   for (const line of result.split("\n")) {
@@ -454,13 +477,21 @@ export async function generateDailyDigest(
   items: { fromAddress: string | null; subject: string | null; snippet: string | null }[],
 ): Promise<string> {
   if (items.length === 0) return "";
-  const input = items
-    .map(
-      (i) =>
-        `<email_content>From:${i.fromAddress ?? "unknown"} | Subject:${i.subject ?? ""} | ${(i.snippet ?? "").slice(0, 120)}</email_content>`,
-    )
-    .join("\n");
-  return callAi(DIGEST_PROMPT, input);
+  // Metadata lines are always sent (even at L0); snippet lines below are
+  // dropped or redacted per the feature's data level.
+  const metaLines = items.map(
+    (i) => `<email_content>From:${i.fromAddress ?? "unknown"} | Subject:${i.subject ?? ""}</email_content>`,
+  );
+  const fullLines = items.map(
+    (i) =>
+      `<email_content>From:${i.fromAddress ?? "unknown"} | Subject:${i.subject ?? ""} | ${(i.snippet ?? "").slice(0, 120)}</email_content>`,
+  );
+  return (
+    await callLlm("daily_digest", DIGEST_PROMPT, {
+      meta: metaLines.join("\n"),
+      body: fullLines.join("\n"),
+    })
+  ).text;
 }
 
 async function classifyThreadsWithLlm(
@@ -471,16 +502,24 @@ async function classifyThreadsWithLlm(
     .map((r) => `LABEL_ID:${r.labelId} — ${r.description}`)
     .join("\n");
 
-  const threadData = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
-    .join("\n");
-
-  const userContent = `Label definitions:\n${labelDefs}\n\nThreads:\n${threadData}`;
+  // Metadata lines are always sent (even at L0); the full lines below carry
+  // the snippets and are dropped or redacted per the feature's data level.
+  const metaThreadLines = threads.map(
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}</email_content>`,
+  );
+  const fullLines = threads.map(
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`,
+  );
 
   const validThreadIds = new Set(threads.map((t) => t.id));
   const validLabelIds = new Set(labelRules.map((r) => r.labelId));
 
-  const result = await callAi(SMART_LABEL_PROMPT, userContent);
+  const result = (
+    await callLlm("smart_label", SMART_LABEL_PROMPT, {
+      meta: `Label definitions:\n${labelDefs}\n\nThreads:\n${metaThreadLines.join("\n")}`,
+      body: fullLines.join("\n"),
+    })
+  ).text;
   const assignments = new Map<string, string[]>();
 
   for (const line of result.split("\n")) {
@@ -577,8 +616,12 @@ export async function extractTaskFromThread(
 ): Promise<string> {
   const subject = messages[0]?.subject ?? "No subject";
   const formatted = messages.map(formatMessageForSummary).join("\n---\n");
-  const combined = `<email_content>Subject: ${subject}\n\n${formatted}</email_content>`.slice(0, 6000);
-  return callAi(EXTRACT_TASK_PROMPT, combined);
+  const body = `<email_content>Subject: ${subject}\n\n${formatted}</email_content>`.slice(0, 6000);
+  const result = await callLlm("task_extract", EXTRACT_TASK_PROMPT, {
+    meta: `Subject: ${subject}`,
+    body,
+  });
+  return result.text;
 }
 
 export async function testConnection(): Promise<boolean> {

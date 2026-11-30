@@ -226,4 +226,8 @@ export const email: Record<string, string> = {
   "Hostname contains percent-encoded characters": "主机名包含百分号编码字符",
   '"{brand}" appears in URL but domain is {registrable}':
     "URL 中出现“{brand}”，但域名实为 {registrable}",
+
+  // AI privacy badges (ThreadSummary / SmartReplySuggestions)
+  "L1 · Redacted": "L1 · 已脱敏",
+  "L1 · Redacted ({count})": "L1 · 已脱敏 {count} 处",
 };

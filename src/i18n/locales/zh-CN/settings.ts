@@ -95,6 +95,8 @@ export const settings: Record<string, string> = {
   "Labels": "标签",
   "Create, rename, recolor, delete, or reorder your Gmail labels.":
     "创建、重命名、重新着色、删除或重新排序你的 Gmail 标签。",
+  "IMAP accounts organize mail with server folders. Create, rename, or delete folders directly on your mail server — in the app, drag threads onto a folder in the sidebar to move them.":
+    "IMAP 账户通过服务器文件夹管理邮件。请在邮件服务器上直接创建、重命名或删除文件夹；在应用内，将会话拖到侧边栏的文件夹即可移动。",
   "Quick Steps": "快速操作",
   "Quick steps let you chain multiple actions together into a single click. Apply them from the right-click menu on any thread.":
     "快速操作可将多个动作串联为一键完成。在任意会话上右键即可应用。",
@@ -193,8 +195,8 @@ export const settings: Record<string, string> = {
   "Auto-prioritize inbox": "自动优先级分级",
   "Flag urgent and action-needed emails so you can triage at a glance": "自动标记紧急与待办邮件，一眼分诊收件箱",
   "Use AI to refine rule-based categorization": "使用 AI 优化基于规则的分类",
-  "Incoming emails are automatically sorted using rule-based heuristics (Gmail labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.":
-    "新收到的邮件会按基于规则的启发式方法自动分类（Gmail 标签、发件人域名、邮件头）。启用 AI 后，会进一步优化结果以提高准确性。",
+  "Incoming emails are automatically sorted using rule-based heuristics (labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.":
+    "新收到的邮件会按基于规则的启发式方法自动分类（标签、发件人域名、邮件头）。启用 AI 后，会进一步优化结果以提高准确性。",
   "Enable auto-archive to skip the inbox for specific categories.":
     "为特定分类启用自动归档，跳过收件箱。",
   "Auto-archive {category}": "自动归档{category}",
@@ -437,4 +439,56 @@ export const settings: Record<string, string> = {
   "Done": "完成",
   "Waiting...": "等待中...",
   "Creating...": "创建中...",
+
+  // AiPrivacySettings — AI data privacy panel
+  "AI Data Privacy": "AI 数据隐私",
+  "Data Level": "数据级别",
+  "Per-feature defaults (recommended)": "按功能默认（推荐）",
+  "Controls how much email content is sent to the AI provider. Lower levels share less.":
+    "控制发送给 AI 服务商的邮件内容量，级别越低共享越少。",
+  "Per-Feature Levels": "按功能设置级别",
+  "{count} customized": "已自定义 {count} 项",
+  "Default: {level}": "默认：{level}",
+  "L0 · Metadata only": "L0 · 仅元数据",
+  "L1 · Redacted body": "L1 · 脱敏正文",
+  "L2 · Full body": "L2 · 完整正文",
+  "Redaction only applies at L1 — sensitive values are masked before the body leaves this machine.":
+    "脱敏仅在 L1 生效——敏感值在正文离开本机前被替换。",
+  "Redact API keys and tokens": "脱敏 API 密钥与令牌",
+  "API keys (ghp_…, sk-…, AKIA…), JWTs and Bearer tokens":
+    "API 密钥（ghp_…、sk-…、AKIA…）、JWT 与 Bearer 令牌",
+  "Redact verification codes": "脱敏验证码",
+  "One-time verification and authorization codes": "一次性验证码与授权码",
+  "Redact ID card numbers": "脱敏身份证号",
+  "18-digit resident ID numbers": "18 位身份证号码",
+  "Redact bank card numbers": "脱敏银行卡号",
+  "Card numbers passing the Luhn checksum": "通过 Luhn 校验的银行卡号",
+  "Redact phone numbers": "脱敏手机号",
+  "Mobile numbers with or without the +86 prefix": "带或不带 +86 前缀的手机号",
+  "Redact high-entropy secrets": "脱敏高熵密钥",
+  "Long random-looking strings such as generated passwords": "长得像随机串的生成密码等",
+  "Custom sensitive terms": "自定义敏感词",
+  "Comma-separated. Every occurrence is replaced before sending.":
+    "逗号分隔。发送前所有匹配项都会被替换。",
+  "e.g. project-codename, client-name": "如：项目代号、客户名",
+  "Terms saved": "敏感词已保存",
+  "AI Request Log": "AI 请求日志",
+  "No requests yet.": "暂无请求记录。",
+  "Redacted {count} items": "已脱敏 {count} 处",
+  "{chars} chars": "{chars} 字符",
+  "Refresh": "刷新",
+  "Local": "本地",
+  "Clear Log": "清空日志",
+
+  // AiPrivacySettings — per-feature display labels
+  "Thread summaries": "会话摘要",
+  "Quick reply suggestions": "快速回复建议",
+  "Reply drafting": "回复撰写",
+  "AI compose": "AI 撰写",
+  "Text transform": "文本改写",
+  "Ask Inbox": "问收件箱",
+  "Task extraction": "任务提取",
+  "Writing style analysis": "文风分析",
+  "Daily digest": "每日摘要",
+  "Smart label matching": "智能标签匹配",
 };

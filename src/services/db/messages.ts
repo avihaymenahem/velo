@@ -127,6 +127,36 @@ export async function deleteMessage(
   );
 }
 
+/**
+ * Delete local message rows (and their attachments) by ID.
+ * Used after server-side IMAP moves: the moved copy re-arrives from the
+ * destination folder on the next delta sync under a new UID, so the old
+ * rows must go or the folder label derivation would resurrect stale labels
+ * (e.g. an archived thread reappearing in the inbox).
+ */
+export async function deleteMessagesByAccountAndIds(
+  accountId: string,
+  messageIds: string[],
+): Promise<void> {
+  if (messageIds.length === 0) return;
+  const db = await getDb();
+  // SQLite variable limit is 999; process in chunks
+  for (let i = 0; i < messageIds.length; i += 500) {
+    const chunk = messageIds.slice(i, i + 500);
+    const placeholders = chunk.map((_, idx) => `$${idx + 2}`).join(", ");
+    // Foreign keys are not enforced on this connection (no PRAGMA foreign_keys),
+    // so delete referencing attachment rows explicitly.
+    await db.execute(
+      `DELETE FROM attachments WHERE account_id = $1 AND message_id IN (${placeholders})`,
+      [accountId, ...chunk],
+    );
+    await db.execute(
+      `DELETE FROM messages WHERE account_id = $1 AND id IN (${placeholders})`,
+      [accountId, ...chunk],
+    );
+  }
+}
+
 export async function updateMessageThreadIds(
   accountId: string,
   messageIds: string[],

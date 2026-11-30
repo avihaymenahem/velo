@@ -335,6 +335,17 @@ export async function getUnreadInboxCount(): Promise<number> {
   return rows[0]?.count ?? 0;
 }
 
+export async function getUnreadInboxCountForAccount(accountId: string): Promise<number> {
+  const db = await getDb();
+  const rows = await db.select<{ count: number }[]>(
+    `SELECT COUNT(*) as count FROM threads t
+     INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+     WHERE tl.account_id = $1 AND tl.label_id = 'INBOX' AND t.is_read = 0`,
+    [accountId],
+  );
+  return rows[0]?.count ?? 0;
+}
+
 export async function deleteThread(
   accountId: string,
   threadId: string,

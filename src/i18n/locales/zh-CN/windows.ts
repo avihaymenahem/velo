@@ -59,7 +59,7 @@ export const windows: Record<string, string> = {
   "No {filter} emails": "没有{filter}邮件",
   "Try changing the filter": "请尝试更改筛选条件",
   "No account connected": "未连接账户",
-  "Add a Gmail account to get started": "添加 Gmail 账户即可开始使用",
+  "Add an email account to get started": "添加邮箱账户即可开始使用",
   "Primary is clear": "主邮件已清空",
   "No important conversations": "没有重要会话",
   "No updates": "没有动态",

@@ -7,9 +7,14 @@ vi.mock("./providerManager", () => ({
     complete: mockComplete,
     testConnection: vi.fn(() => Promise.resolve(true)),
   })),
+  getActiveProviderName: vi.fn(() => Promise.resolve("claude")),
   isAiAvailable: vi.fn(() => Promise.resolve(true)),
   isDecisionAvailable: vi.fn(() => Promise.resolve(false)),
   getJetDecisionClient: vi.fn(() => Promise.resolve(null)),
+}));
+
+vi.mock("@/services/db/aiAudit", () => ({
+  addAuditEntry: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@/services/db/aiCache", () => ({
