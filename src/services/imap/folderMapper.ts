@@ -129,9 +129,19 @@ export function mapFolderToLabel(folder: ImapFolder): FolderLabelMapping {
 }
 
 /**
+ * Whether a raw IMAP folder path is a subfolder of INBOX (e.g. "INBOX/Work"
+ * or "INBOX/Projects/2024"). Such folders inherit the INBOX label so their
+ * mail also shows up in the inbox view.
+ */
+export function isInboxSubfolder(path: string): boolean {
+  return /^inbox[\/\\]/i.test(path);
+}
+
+/**
  * Get the label IDs that a message in a given folder should have.
  * For example, a message in INBOX that is flagged (starred) would get
- * ["INBOX", "STARRED"].
+ * ["INBOX", "STARRED"]. Messages in a subfolder of INBOX additionally get
+ * the INBOX label ("folder-INBOX/Work" -> "INBOX" + "folder-INBOX/Work").
  */
 export function getLabelsForMessage(
   folderMapping: FolderLabelMapping,
@@ -140,6 +150,14 @@ export function getLabelsForMessage(
   isDraft: boolean,
 ): string[] {
   const labels: string[] = [folderMapping.labelId];
+
+  // INBOX subfolders inherit the INBOX label.
+  if (
+    folderMapping.labelId.startsWith("folder-") &&
+    isInboxSubfolder(folderMapping.labelId.slice("folder-".length))
+  ) {
+    labels.push("INBOX");
+  }
 
   if (!isRead) {
     labels.push("UNREAD");
@@ -202,7 +220,10 @@ async function reconcileLegacyFolderLabels(
 export async function syncFoldersToLabels(
   accountId: string,
   folders: ImapFolder[],
+  onFolder?: (current: number, total: number) => void,
 ): Promise<void> {
+  const total = folders.length;
+  let done = 0;
   for (const folder of folders) {
     const mapping = mapFolderToLabel(folder);
     await upsertLabel({
@@ -214,6 +235,7 @@ export async function syncFoldersToLabels(
       imapSpecialUse: folder.special_use,
     });
     await reconcileLegacyFolderLabels(accountId, folder, mapping);
+    onFolder?.(++done, total);
   }
 
   // Also ensure the UNREAD pseudo-label exists

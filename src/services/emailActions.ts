@@ -151,10 +151,29 @@ async function applyLocalDbUpdate(
         "UPDATE threads SET is_read = $1 WHERE account_id = $2 AND id = $3",
         [action.read ? 1 : 0, accountId, action.threadId],
       );
+      await db.execute(
+        "UPDATE messages SET is_read = $1 WHERE account_id = $2 AND thread_id = $3",
+        [action.read ? 1 : 0, accountId, action.threadId],
+      );
+      if (action.read) {
+        await db.execute(
+          "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = 'UNREAD'",
+          [accountId, action.threadId],
+        );
+      } else {
+        await db.execute(
+          "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, 'UNREAD')",
+          [accountId, action.threadId],
+        );
+      }
       break;
     case "star":
       await db.execute(
         "UPDATE threads SET is_starred = $1 WHERE account_id = $2 AND id = $3",
+        [action.starred ? 1 : 0, accountId, action.threadId],
+      );
+      await db.execute(
+        "UPDATE messages SET is_starred = $1 WHERE account_id = $2 AND thread_id = $3",
         [action.starred ? 1 : 0, accountId, action.threadId],
       );
       if (action.starred) {

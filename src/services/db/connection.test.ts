@@ -138,4 +138,29 @@ describe("getDb", () => {
     const db2 = await getDb();
     expect(db1).toBe(db2);
   });
+
+  it("routes writes made inside withTransaction through the transaction handle", async () => {
+    const commands: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      commands.push(cmd);
+      if (cmd === "db_transaction_begin") return 1;
+      return undefined;
+    });
+
+    await withTransaction(async () => {
+      const db = await getDb();
+      await db.execute("INSERT INTO t VALUES (1)");
+    });
+
+    expect(commands).toEqual([
+      "db_transaction_begin",
+      "db_transaction_execute",
+      "db_transaction_commit",
+    ]);
+
+    // The active transaction is cleared again, so autocommit writes resume.
+    const outside = await getDb();
+    await outside.execute("INSERT INTO t VALUES (2)");
+    expect(commands[commands.length - 1]).toBe("db_execute");
+  });
 });

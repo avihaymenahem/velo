@@ -26,6 +26,11 @@ use tauri::{Manager, State};
 /// never wedge the single writer forever.
 const IDLE_TX_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A single SQL statement may run for at most this long. Without it, one stalled
+/// statement (or a dropped frontend call awaiting it) can pin the single writer
+/// connection forever and block every other write.
+const STMT_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct DbState {
     /// Exactly one connection: all writes (and write transactions) serialise
     /// through it. WAL lets readers proceed concurrently on the reader pool.
@@ -160,7 +165,7 @@ fn row_to_json(row: sqlx::sqlite::SqliteRow) -> JsonValue {
 }
 
 /// Roll back transactions that have been idle past `IDLE_TX_TIMEOUT`.
-async fn sweep_stale(state: &DbState) {
+pub(crate) async fn sweep_stale(state: &DbState) {
     let mut map = state.txns.lock().await;
     let now = Instant::now();
     let stale: Vec<u64> = map
@@ -197,11 +202,24 @@ pub async fn db_execute(
     params: Option<Vec<JsonValue>>,
 ) -> Result<ExecuteResult, String> {
     let params = params.unwrap_or_default();
+    // Reclaim any transaction a dropped/hung frontend call left pinned on the
+    // single writer connection, so an autocommit write can never wedge forever.
+    sweep_stale(&state).await;
     let mut conn = state.writer.acquire().await.map_err(|e| e.to_string())?;
-    let res = build_query(&query, &params)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let res = match tokio::time::timeout(
+        STMT_TIMEOUT,
+        build_query(&query, &params).execute(&mut *conn),
+    )
+    .await
+    {
+        Ok(r) => r.map_err(|e| e.to_string())?,
+        Err(_) => {
+            // Statement ran too long; drop the connection back to the pool
+            // instead of pinning the writer forever.
+            drop(conn);
+            return Err("database statement timed out".to_string());
+        }
+    };
     Ok(ExecuteResult {
         rows_affected: res.rows_affected(),
         last_insert_id: res.last_insert_rowid(),
@@ -235,19 +253,45 @@ pub async fn db_transaction_execute(
     params: Option<Vec<JsonValue>>,
 ) -> Result<ExecuteResult, String> {
     let params = params.unwrap_or_default();
-    let mut map = state.txns.lock().await;
-    let entry = map
-        .get_mut(&tx_id)
-        .ok_or_else(|| format!("unknown transaction {tx_id}"))?;
+    // Take the entry out of the map while we await the DB, so a stalled statement
+    // can never hold the `txns` mutex (which would block the sweeper and every
+    // new `db_transaction_begin`). We re-insert it afterwards.
+    let mut entry = {
+        let mut map = state.txns.lock().await;
+        map.remove(&tx_id)
+            .ok_or_else(|| format!("unknown transaction {tx_id}"))?
+    };
     entry.last_used = Instant::now();
-    let res = build_query(&query, &params)
-        .execute(&mut *entry.conn)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(ExecuteResult {
-        rows_affected: res.rows_affected(),
-        last_insert_id: res.last_insert_rowid(),
-    })
+    let outcome = tokio::time::timeout(
+        STMT_TIMEOUT,
+        build_query(&query, &params).execute(&mut *entry.conn),
+    )
+    .await;
+    match outcome {
+        Ok(Ok(res)) => {
+            state.txns.lock().await.insert(tx_id, entry);
+            Ok(ExecuteResult {
+                rows_affected: res.rows_affected(),
+                last_insert_id: res.last_insert_rowid(),
+            })
+        }
+        Ok(Err(e)) => {
+            // Statement failed but the transaction is still open; hand it back so
+            // the frontend can roll it back normally.
+            state.txns.lock().await.insert(tx_id, entry);
+            Err(e.to_string())
+        }
+        Err(_) => {
+            // Timed out: the connection state is unknown. Roll back and drop it so
+            // the single writer is freed instead of being pinned forever.
+            let _ = tokio::time::timeout(
+                STMT_TIMEOUT,
+                sqlx::query("ROLLBACK").execute(&mut *entry.conn),
+            )
+            .await;
+            Err(format!("transaction statement timed out (tx {tx_id})"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -258,16 +302,37 @@ pub async fn db_transaction_select(
     params: Option<Vec<JsonValue>>,
 ) -> Result<Vec<JsonValue>, String> {
     let params = params.unwrap_or_default();
-    let mut map = state.txns.lock().await;
-    let entry = map
-        .get_mut(&tx_id)
-        .ok_or_else(|| format!("unknown transaction {tx_id}"))?;
+    // Same rationale as `db_transaction_execute`: release the map lock across the
+    // await and time-bound the statement.
+    let mut entry = {
+        let mut map = state.txns.lock().await;
+        map.remove(&tx_id)
+            .ok_or_else(|| format!("unknown transaction {tx_id}"))?
+    };
     entry.last_used = Instant::now();
-    let rows = build_query(&query, &params)
-        .fetch_all(&mut *entry.conn)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().map(row_to_json).collect())
+    let outcome = tokio::time::timeout(
+        STMT_TIMEOUT,
+        build_query(&query, &params).fetch_all(&mut *entry.conn),
+    )
+    .await;
+    match outcome {
+        Ok(Ok(rows)) => {
+            state.txns.lock().await.insert(tx_id, entry);
+            Ok(rows.into_iter().map(row_to_json).collect())
+        }
+        Ok(Err(e)) => {
+            state.txns.lock().await.insert(tx_id, entry);
+            Err(e.to_string())
+        }
+        Err(_) => {
+            let _ = tokio::time::timeout(
+                STMT_TIMEOUT,
+                sqlx::query("ROLLBACK").execute(&mut *entry.conn),
+            )
+            .await;
+            Err(format!("transaction statement timed out (tx {tx_id})"))
+        }
+    }
 }
 
 #[tauri::command]

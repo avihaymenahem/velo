@@ -40,10 +40,15 @@ vi.mock("./folderMapper", () => ({
 vi.mock("../db/messages", () => ({
   upsertMessage: vi.fn(),
   updateMessageThreadIds: vi.fn(),
+  getMessagesForThread: vi.fn(async () => []),
 }));
 vi.mock("../db/threads", () => ({
   upsertThread: vi.fn(),
   setThreadLabels: vi.fn(),
+  addThreadLabels: vi.fn(),
+  setThreadLabelPresence: vi.fn(),
+  getThreadReadState: vi.fn(async () => null),
+  recomputeThreadAggregates: vi.fn(),
   deleteThread: vi.fn(),
 }));
 vi.mock("../db/attachments", () => ({
@@ -55,6 +60,10 @@ vi.mock("../db/accounts", () => ({
 }));
 vi.mock("../db/connection", () => ({
   withTransaction: vi.fn(async (fn: () => Promise<void>) => fn()),
+  getDb: vi.fn(async () => ({
+    select: vi.fn(async () => []),
+    execute: vi.fn(async () => undefined),
+  })),
 }));
 vi.mock("../db/folderSyncState", () => ({
   upsertFolderSyncState: vi.fn(),
@@ -78,6 +87,7 @@ import { withTransaction } from "../db/connection";
 import { upsertMessage, updateMessageThreadIds } from "../db/messages";
 import { upsertThread, deleteThread } from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
+import { upsertFolderSyncState } from "../db/folderSyncState";
 import { getPendingOpsForResource } from "../db/pendingOperations";
 
 describe("imapMessageToParsedMessage", () => {
@@ -468,6 +478,48 @@ describe("imapInitialSync", () => {
 
     // withTransaction should be called: once for Phase 2 chunk + once for Phase 4 batch
     expect(mockWithTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("persists a durable folder checkpoint so a later failure can't reset sync", async () => {
+    const msg = createMockImapMessage({ uid: 7, message_id: "<m7@test>", date: Math.floor(Date.now() / 1000) });
+    setupFolderWithMessages("INBOX", [msg]);
+
+    await imapInitialSync("acc-1");
+
+    // Per-chunk + post-folder checkpoints must be written for resume safety.
+    const calls = vi.mocked(upsertFolderSyncState).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    const lastCall = calls[calls.length - 1]![0] as { folder_path: string; last_uid: number };
+    expect(lastCall.folder_path).toBe("INBOX");
+    expect(lastCall.last_uid).toBe(7);
+  });
+
+  it("falls back to per-message writes when a chunk transaction fails", async () => {
+    const msg1 = createMockImapMessage({ uid: 1, message_id: "<m1@test>", subject: "A", date: Math.floor(Date.now() / 1000) });
+    const msg2 = createMockImapMessage({ uid: 2, message_id: "<m2@test>", subject: "B", date: Math.floor(Date.now() / 1000) });
+    setupFolderWithMessages("INBOX", [msg1, msg2]);
+
+    const originalImpl = mockWithTransaction.getMockImplementation();
+    mockWithTransaction
+      // First call is the whole-chunk transaction → simulate a batch write failure
+      .mockImplementationOnce(async () => {
+        throw new Error("batch write failed");
+      })
+      // Per-message fallback transactions succeed
+      .mockImplementation(async (fn: () => Promise<void>) => fn());
+
+    try {
+      const syncPromise = imapInitialSync("acc-1");
+      await vi.runAllTimersAsync();
+      await syncPromise;
+
+      // Both messages recovered via individual transactions despite the batch failure
+      expect(mockUpsertMessage).toHaveBeenCalledTimes(2);
+      // 1 failed chunk txn + 2 per-message txns + 1 phase-4 txn
+      expect(mockWithTransaction.mock.calls.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      if (originalImpl) mockWithTransaction.mockImplementation(originalImpl);
+    }
   });
 
   it("continues to next chunk on fetch error", async () => {

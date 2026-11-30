@@ -49,7 +49,22 @@ class TxDb implements SqlDatabase {
 
 let db: VeloDb | null = null;
 
-export async function getDb(): Promise<VeloDb> {
+/**
+ * The transaction currently open on this thread of execution, if any.
+ *
+ * `withTransaction` pins the single writer connection, so any autocommit
+ * `getDb().execute()` issued inside its callback would try to acquire that same
+ * connection and deadlock until the pool acquire timeout — every write fails.
+ * Routing `getDb()` to the active transaction handle makes helper functions
+ * (upsertMessage, upsertThread, setSetting, …) transparently join the open
+ * transaction instead of fighting it for the writer.
+ */
+let activeTxDb: TxDb | null = null;
+
+export async function getDb(): Promise<SqlDatabase> {
+  if (activeTxDb) {
+    return activeTxDb;
+  }
   if (!db) {
     db = new VeloDb();
   }
@@ -108,8 +123,10 @@ export async function withTransaction(
 
   try {
     const txId = await invoke<number>("db_transaction_begin");
+    const txDb = new TxDb(txId);
+    activeTxDb = txDb;
     try {
-      await fn(new TxDb(txId));
+      await fn(txDb);
       await invoke("db_transaction_commit", { txId });
     } catch (err) {
       // The Rust side may have already rolled back (e.g. idle timeout); a
@@ -122,6 +139,7 @@ export async function withTransaction(
       throw err;
     }
   } finally {
+    activeTxDb = null;
     resolve(); // always unblock the next queued transaction
   }
 }

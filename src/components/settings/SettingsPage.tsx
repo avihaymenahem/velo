@@ -110,7 +110,7 @@ export function SettingsPage() {
   const [clientSecret, setClientSecret] = useState("");
   const [apiSettingsSaved, setApiSettingsSaved] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [syncPeriodDays, setSyncPeriodDays] = useState("365");
+  const [syncPeriodDays, setSyncPeriodDays] = useState("90");
   const [blockRemoteImages, setBlockRemoteImages] = useState(true);
   const [phishingDetectionEnabled, setPhishingDetectionEnabled] = useState(true);
   const [phishingSensitivity, setPhishingSensitivity] = useState<"low" | "default" | "high">("default");
@@ -186,6 +186,44 @@ export function SettingsPage() {
     }
   };
 
+  // Persist the custom OpenAI-compatible provider config right away. Saving only
+  // on the 保存 button meant a picked model chip (or edited field) was lost on a
+  // webview reload / app restart, which looked like the setting "reverting" to
+  // whatever had been saved last time.
+  const persistCustomConfig = useCallback(
+    async (overrides?: { baseUrl?: string; model?: string; apiKey?: string }) => {
+      const baseUrl = (overrides?.baseUrl ?? customBaseUrl).trim();
+      const model = (overrides?.model ?? customModel).trim();
+      const apiKey = (overrides?.apiKey ?? customApiKey).trim();
+      if (baseUrl) await setSetting("custom_base_url", baseUrl);
+      if (model) await setSetting("custom_model", model);
+      if (apiKey) await setSecureSetting("custom_api_key", apiKey);
+      const { clearProviderClients } = await import("@/services/ai/providerManager");
+      clearProviderClients();
+      setAiTestResult(null);
+      setAiKeySaved(true);
+      setTimeout(() => setAiKeySaved(false), 2000);
+    },
+    [customBaseUrl, customModel, customApiKey],
+  );
+
+  // Test the values currently in the form (not the last saved ones). The shared
+  // testConnection() helper reads the DB, so testing right after editing a model
+  // used to exercise the previous config and look like the edit had no effect.
+  const testCustomConnection = useCallback(async () => {
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const { createCustomProvider } = await import("@/services/ai/providers/customProvider");
+      const client = createCustomProvider(customBaseUrl.trim(), customApiKey.trim(), customModel.trim());
+      setAiTestResult((await client.testConnection()) ? "success" : "fail");
+    } catch {
+      setAiTestResult("fail");
+    } finally {
+      setAiTesting(false);
+    }
+  }, [customBaseUrl, customApiKey, customModel]);
+
   // Global proxy for AI provider requests and update checks (mail traffic
   // is never proxied). Mode/url changes invalidate the proxyManager cache so
   // the next request picks up the new setting without an app restart.
@@ -232,7 +270,7 @@ export function SettingsPage() {
       const phishingSens = await getSetting("phishing_sensitivity");
       if (phishingSens === "low" || phishingSens === "high") setPhishingSensitivity(phishingSens);
       const syncDays = await getSetting("sync_period_days");
-      setSyncPeriodDays(syncDays ?? "365");
+      setSyncPeriodDays(syncDays ?? "90");
 
       // Load autostart state
       try {
@@ -1222,7 +1260,7 @@ export function SettingsPage() {
                       </select>
                     </SettingRow>
                     <p className="text-xs text-text-tertiary">
-                      {t("Changes apply on the next full resync.")}
+                      {t("Only this time range is fetched on the first sync; later syncs only fetch new mail. Changes apply on the next full resync.")}
                     </p>
                   </Section>
 
@@ -1342,6 +1380,7 @@ export function SettingsPage() {
                           size="md"
                           value={customBaseUrl}
                           onChange={(e) => setCustomBaseUrl(e.target.value)}
+                          onBlur={() => void persistCustomConfig()}
                           placeholder="https://api.deepseek.com/v1"
                         />
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1367,10 +1406,12 @@ export function SettingsPage() {
                                 onClick={() => {
                                   setCustomBaseUrl(p.url);
                                   setCustomModel(p.model);
-                                  if (p.apiKey !== undefined) setCustomApiKey(p.apiKey);
+                                  // Don't clobber a real token the user already typed
+                                  // with the preset's placeholder key.
+                                  if (p.apiKey !== undefined && !customApiKey.trim()) setCustomApiKey(p.apiKey);
                                   setCustomModels([]);
                                   setModelListError(false);
-                                  if (p.fetchModels) void fetchModelList(p.url, p.apiKey ?? "");
+                                  if (p.fetchModels) void fetchModelList(p.url, customApiKey.trim() || (p.apiKey ?? ""));
                                 }}
                                 className="px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors"
                               >
@@ -1385,6 +1426,7 @@ export function SettingsPage() {
                           type="password"
                           value={customApiKey}
                           onChange={(e) => setCustomApiKey(e.target.value)}
+                          onBlur={() => void persistCustomConfig()}
                           placeholder="sk-..."
                         />
                         <TextField
@@ -1392,6 +1434,7 @@ export function SettingsPage() {
                           size="md"
                           value={customModel}
                           onChange={(e) => setCustomModel(e.target.value)}
+                          onBlur={() => void persistCustomConfig()}
                           placeholder="glm-4.6"
                         />
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1418,7 +1461,10 @@ export function SettingsPage() {
                               <button
                                 key={m}
                                 type="button"
-                                onClick={() => setCustomModel(m)}
+                                onClick={() => {
+                                  setCustomModel(m);
+                                  void persistCustomConfig({ model: m });
+                                }}
                                 className={
                                   m === customModel
                                     ? "px-2 py-1 text-xs rounded-md border border-accent bg-accent/10 text-accent"
@@ -1435,16 +1481,7 @@ export function SettingsPage() {
                             variant="primary"
                             size="md"
                             onClick={async () => {
-                              await setSetting("custom_base_url", customBaseUrl.trim());
-                              await setSetting("custom_model", customModel.trim());
-                              const trimmedKey = customApiKey.trim();
-                              if (trimmedKey) {
-                                await setSecureSetting("custom_api_key", trimmedKey);
-                              }
-                              const { clearProviderClients } = await import("@/services/ai/providerManager");
-                              clearProviderClients();
-                              setAiKeySaved(true);
-                              setTimeout(() => setAiKeySaved(false), 2000);
+                              await persistCustomConfig();
                             }}
                             disabled={!customBaseUrl.trim() || !customModel.trim()}
                           >
@@ -1453,19 +1490,7 @@ export function SettingsPage() {
                           <Button
                             variant="secondary"
                             size="md"
-                            onClick={async () => {
-                              setAiTesting(true);
-                              setAiTestResult(null);
-                              try {
-                                const { testConnection } = await import("@/services/ai/aiService");
-                                const ok = await testConnection();
-                                setAiTestResult(ok ? "success" : "fail");
-                              } catch {
-                                setAiTestResult("fail");
-                              } finally {
-                                setAiTesting(false);
-                              }
-                            }}
+                            onClick={() => void testCustomConnection()}
                             disabled={!customBaseUrl.trim() || !customModel.trim() || aiTesting}
                             className="bg-bg-tertiary text-text-primary border border-border-primary"
                           >

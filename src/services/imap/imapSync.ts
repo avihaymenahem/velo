@@ -19,14 +19,27 @@ import {
   getLabelsForMessage,
   syncFoldersToLabels,
   getSyncableFolders,
+  isInboxSubfolder,
 } from "./folderMapper";
 import type { ParsedMessage, ParsedAttachment } from "../gmail/messageParser";
 import type { SyncResult } from "../email/types";
-import { upsertMessage, updateMessageThreadIds } from "../db/messages";
-import { upsertThread, setThreadLabels, deleteThread } from "../db/threads";
+import {
+  upsertMessage,
+  updateMessageThreadIds,
+  getMessagesForThread,
+} from "../db/messages";
+import {
+  upsertThread,
+  setThreadLabels,
+  addThreadLabels,
+  setThreadLabelPresence,
+  getThreadReadState,
+  recomputeThreadAggregates,
+  deleteThread,
+} from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
 import { getAccount, updateAccountSyncState } from "../db/accounts";
-import { withTransaction } from "../db/connection";
+import { withTransaction, getDb } from "../db/connection";
 import {
   upsertFolderSyncState,
   getAllFolderSyncStates,
@@ -37,6 +50,7 @@ import {
   type ThreadGroup,
 } from "../threading/threadBuilder";
 import { getPendingOpsForResource } from "../db/pendingOperations";
+import { setSetting } from "../db/settings";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -44,7 +58,7 @@ import { getPendingOpsForResource } from "../db/pendingOperations";
 
 const BATCH_SIZE = 50;
 /** Number of messages to fetch per IPC call during initial sync. */
-const CHUNK_SIZE = 200;
+const CHUNK_SIZE = 50;
 /** Number of thread groups to process per transaction in Phase 4. */
 const THREAD_BATCH_SIZE = 100;
 
@@ -150,10 +164,12 @@ export function computeSinceDate(daysBack: number): string {
 // ---------------------------------------------------------------------------
 
 export interface ImapSyncProgress {
-  phase: "folders" | "messages" | "threading" | "storing_threads" | "done";
+  phase: "folders" | "messages" | "threading" | "storing_threads" | "checking" | "done";
   current: number;
   total: number;
   folder?: string;
+  /** Overall progress for this account, 0–1 (true phase ordering). */
+  fraction?: number;
 }
 
 export type ImapSyncProgressCallback = (progress: ImapSyncProgress) => void;
@@ -244,6 +260,50 @@ export function imapMessageToParsedMessage(
 // ---------------------------------------------------------------------------
 
 /**
+ * Build a map from a raw IMAP folder path (messages.imap_folder) to its label
+ * ID (labels.imap_folder_path -> labels.id). Lets us rebuild a thread's folder
+ * labels from all of its stored messages.
+ */
+async function buildFolderLabelMap(accountId: string): Promise<Map<string, string>> {
+  const db = await getDb();
+  const rows = await db.select<{ id: string; imap_folder_path: string }[]>(
+    "SELECT id, imap_folder_path FROM labels WHERE account_id = $1 AND imap_folder_path IS NOT NULL",
+    [accountId],
+  );
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    map.set(row.imap_folder_path, row.id);
+  }
+  return map;
+}
+
+/**
+ * Derive a thread's folder labels from ALL of its messages currently in the
+ * DB. INBOX subfolders also contribute the INBOX label. This is what lets
+ * incremental sync recover labels that came from messages stored in an
+ * earlier sync.
+ */
+async function collectDerivedLabels(
+  accountId: string,
+  threadId: string,
+  folderLabelMap: Map<string, string>,
+): Promise<Set<string>> {
+  const labels = new Set<string>();
+
+  const messages = await getMessagesForThread(accountId, threadId);
+  for (const m of messages) {
+    const folder = m.imap_folder;
+    if (folder) {
+      const labelId = folderLabelMap.get(folder) ?? `folder-${folder}`;
+      labels.add(labelId);
+      if (isInboxSubfolder(folder)) labels.add("INBOX");
+    }
+  }
+
+  return labels;
+}
+
+/**
  * Store threads and their messages into the local DB.
  */
 async function storeThreadsAndMessages(
@@ -254,6 +314,7 @@ async function storeThreadsAndMessages(
   labelsByRfcId?: Map<string, Set<string>>,
 ): Promise<ParsedMessage[]> {
   const storedMessages: ParsedMessage[] = [];
+  const folderLabelMap = await buildFolderLabelMap(accountId);
 
   // Pre-check pending ops OUTSIDE any transaction
   const skippedThreadIds = new Set<string>();
@@ -290,29 +351,37 @@ async function storeThreadsAndMessages(
         const firstMessage = messages[0]!;
         const lastMessage = messages[messages.length - 1]!;
 
-        // Collect all label IDs across messages in this thread.
-        // Also include labels from duplicate folder copies (same RFC Message-ID
-        // in multiple folders) that the threading algorithm may have deduplicated.
-        const allLabelIds = new Set<string>();
+        // Collect label IDs known from this batch: labels carried by the parsed
+        // messages plus labels of duplicate folder copies (same RFC Message-ID
+        // in multiple folders) present in this batch.
+        const batchLabelIds = new Set<string>();
         for (const msg of messages) {
           for (const lid of msg.labelIds) {
-            allLabelIds.add(lid);
+            batchLabelIds.add(lid);
           }
-          // Merge labels from all folder copies of this message
           const imapMsg = imapMsgByLocalId.get(msg.id);
           const rfcId = imapMsg?.message_id;
           if (rfcId && labelsByRfcId) {
             const extraLabels = labelsByRfcId.get(rfcId);
             if (extraLabels) {
               for (const lid of extraLabels) {
-                allLabelIds.add(lid);
+                batchLabelIds.add(lid);
               }
             }
           }
         }
 
-        const isRead = messages.every((m) => m.isRead);
-        const isStarred = messages.some((m) => m.isStarred);
+        // Insert the thread row first so the messages below have a valid FK.
+        // Read/starred are merged monotonically with the thread's existing
+        // state: a delta that only carries already-read messages must not mark
+        // a still-unread thread as read, and per-message flags can be stale.
+        const existingState = await getThreadReadState(accountId, group.threadId);
+        const batchAllRead = messages.every((m) => m.isRead);
+        const batchAnyStarred = messages.some((m) => m.isStarred);
+        const isRead = existingState ? existingState.isRead && batchAllRead : batchAllRead;
+        const isStarred = existingState
+          ? existingState.isStarred || batchAnyStarred
+          : batchAnyStarred;
         const hasAttachments = messages.some((m) => m.hasAttachments);
 
         await upsertThread({
@@ -327,9 +396,6 @@ async function storeThreadsAndMessages(
           isImportant: false,
           hasAttachments,
         });
-
-        const labelArray = [...allLabelIds];
-        await setThreadLabels(accountId, group.threadId, labelArray);
 
         // Store messages sequentially to avoid concurrent DB writes
         for (const parsed of messages) {
@@ -380,6 +446,21 @@ async function storeThreadsAndMessages(
 
           storedMessages.push(parsed);
         }
+
+        // Recompute metadata from ALL messages of this thread now in the DB,
+        // so incremental sync never shrinks counts or flips read state based
+        // on this batch alone.
+        await recomputeThreadAggregates(accountId, group.threadId);
+
+        // Rebuild the thread's folder labels from every stored message (not
+        // just this batch) so labels learned in earlier syncs are preserved.
+        // ADD labels rather than overwriting. UNREAD/STARRED follow the merged
+        // thread-level flags (per-message flags may be stale).
+        const derivedLabels = await collectDerivedLabels(accountId, group.threadId, folderLabelMap);
+        const finalLabels = new Set<string>([...batchLabelIds, ...derivedLabels]);
+        await addThreadLabels(accountId, group.threadId, [...finalLabels]);
+        await setThreadLabelPresence(accountId, group.threadId, "UNREAD", !isRead);
+        await setThreadLabelPresence(accountId, group.threadId, "STARRED", isStarred);
       }
     });
   }
@@ -431,7 +512,7 @@ async function fetchMessagesInBatches(
  */
 export async function imapInitialSync(
   accountId: string,
-  daysBack = 365,
+  daysBack = 90,
   onProgress?: ImapSyncProgressCallback,
 ): Promise<SyncResult> {
   const account = await getAccount(accountId);
@@ -442,13 +523,14 @@ export async function imapInitialSync(
   const config = buildImapConfig(account);
 
   // Phase 1: List and sync folders
-  onProgress?.({ phase: "folders", current: 0, total: 1 });
+  onProgress?.({ phase: "folders", current: 0, total: 0 });
   const allFolders = await imapListFolders(config);
   setCachedFolders(accountId, allFolders);
   const syncableFolders = getSyncableFolders(allFolders);
-  await syncFoldersToLabels(accountId, syncableFolders);
+  await syncFoldersToLabels(accountId, syncableFolders, (current, total) => {
+    onProgress?.({ phase: "folders", current, total });
+  });
   console.log(`[imapSync] Initial sync for account ${accountId}: ${syncableFolders.length} syncable folders`);
-  onProgress?.({ phase: "folders", current: 1, total: 1 });
 
   // ---------------------------------------------------------------------------
   // Phase 2: Streaming fetch & store
@@ -478,15 +560,21 @@ export async function imapInitialSync(
   // messages that exist in multiple IMAP folders (e.g., INBOX + Sent).
   const labelsByRfcId = new Map<string, Set<string>>();
 
-  // Estimate total messages for progress
-  let totalEstimate = 0;
-  for (const folder of syncableFolders) {
-    totalEstimate += folder.exists;
+  // Discover which folders actually contain date-limited mail. We SEARCH each
+  // folder first (UIDs only, no bodies) so the progress denominator is the *real*
+  // number of messages we will fetch. `folder.exists` counts the whole mailbox,
+  // which hugely overestimates a 365-day initial sync and previously left the
+  // bar crawling at a few percent.
+  interface FolderPlan {
+    folder: ImapFolder;
+    uids: number[];
+    uidvalidity: number;
   }
 
-  let fetchedTotal = 0;
-  let totalMessagesFound = 0;
-  let storedCount = 0;
+  const foldersToProcess = syncableFolders.filter((f) => f.exists > 0).length;
+  const plans: FolderPlan[] = [];
+  let exactTotal = 0;
+  let searchedFolders = 0;
   let consecutiveFailures = 0;
   const folderErrors: string[] = [];
 
@@ -512,36 +600,193 @@ export async function imapInitialSync(
       await delay(CIRCUIT_BREAKER_DELAY_MS);
     }
 
-    // Inter-folder delay to avoid connection bursts (skip before first folder)
-    if (folderIdx > 0) {
-      await delay(INTER_FOLDER_DELAY_MS);
-    }
-
-    const folderMapping = mapFolderToLabel(folder);
-
     try {
-      // Phase 2a: Lightweight search — get UIDs only (no message bodies over IPC)
+      // Lightweight search — get UIDs only (no message bodies over IPC)
       const sinceDate = computeSinceDate(daysBack);
       const searchResult = await imapSearchFolder(config, folder.raw_path, sinceDate);
-      const uidsToFetch = searchResult.uids;
 
       // Reset circuit breaker on success
       consecutiveFailures = 0;
 
-      if (uidsToFetch.length === 0) continue;
+      if (searchResult.uids.length > 0) {
+        plans.push({
+          folder,
+          uids: searchResult.uids,
+          uidvalidity: searchResult.folder_status.uidvalidity,
+        });
+        exactTotal += searchResult.uids.length;
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err ?? "Unknown error");
+      console.error(`[imapSync] Failed to search folder ${folder.path}:`, err);
+      folderErrors.push(`${folder.path}: ${errMsg}`);
+      if (isConnectionError(err)) {
+        consecutiveFailures++;
+      }
+    }
 
+    searchedFolders++;
+    // 5%–10% of the overall bar while we discover how much there is to fetch.
+    onProgress?.({
+      phase: "messages",
+      current: 0,
+      total: 0,
+      folder: folder.path,
+      fraction:
+        foldersToProcess > 0 ? 0.05 + 0.05 * (searchedFolders / foldersToProcess) : 0.1,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 2b: Stream-fetch & store message bodies, folder by folder
+  // ---------------------------------------------------------------------------
+  let fetchedTotal = 0;
+  let totalMessagesFound = 0;
+  let storedCount = 0;
+
+  for (let planIdx = 0; planIdx < plans.length; planIdx++) {
+    const plan = plans[planIdx]!;
+    const folder = plan.folder;
+    const uidsToFetch = plan.uids;
+    const folderMapping = mapFolderToLabel(folder);
+
+    // Inter-folder delay to avoid connection bursts (skip before first folder)
+    if (planIdx > 0) {
+      await delay(INTER_FOLDER_DELAY_MS);
+    }
+
+    // Emit at folder start so the bar advances the moment the next folder begins.
+    const fetchFraction = () =>
+      exactTotal > 0 ? 0.1 + 0.75 * (fetchedTotal / exactTotal) : 0.85;
+    onProgress?.({
+      phase: "messages",
+      current: fetchedTotal,
+      total: exactTotal,
+      folder: folder.path,
+      fraction: fetchFraction(),
+    });
+
+    // Progress/error state that must survive a folder-level failure so we can
+    // persist a durable checkpoint and the exact error afterwards.
+    let lastUid = 0;
+    let folderSkippedCount = 0;
+    const syncErrors: string[] = [];
+    const uidvalidity = plan.uidvalidity;
+
+    const persistSyncError = async (detail: string) => {
+      try {
+        await setSetting("imap_sync_last_error", detail);
+      } catch {
+        /* best-effort diagnostics only */
+      }
+    };
+
+    try {
       // Date filter config
       const cutoffDate = Math.floor(Date.now() / 1000) - daysBack * 86400;
       const nowSeconds = Math.floor(Date.now() / 1000);
       let dateFallbackCount = 0;
       let folderFetchedCount = 0;
       let folderStoredCount = 0;
-      let lastUid = 0;
-      const uidvalidity = searchResult.folder_status.uidvalidity;
+
+      // Store a single parsed message (thread placeholder + message + attachments).
+      // Extracted so a chunk-wide write failure can fall back to per-message writes.
+      const storeOneMessage = async ({
+        parsed,
+        msg,
+      }: {
+        parsed: ParsedMessage;
+        msg: ImapMessage;
+      }) => {
+        // Create placeholder thread first to satisfy FK constraint
+        await upsertThread({
+          id: parsed.id,
+          accountId,
+          subject: parsed.subject,
+          snippet: parsed.snippet,
+          lastMessageAt: parsed.date,
+          messageCount: 1,
+          isRead: parsed.isRead,
+          isStarred: parsed.isStarred,
+          isImportant: false,
+          hasAttachments: parsed.hasAttachments,
+        });
+        await upsertMessage({
+          id: parsed.id,
+          accountId,
+          threadId: parsed.id,
+          fromAddress: parsed.fromAddress,
+          fromName: parsed.fromName,
+          toAddresses: parsed.toAddresses,
+          ccAddresses: parsed.ccAddresses,
+          bccAddresses: parsed.bccAddresses,
+          replyTo: parsed.replyTo,
+          subject: parsed.subject,
+          snippet: parsed.snippet,
+          date: parsed.date,
+          isRead: parsed.isRead,
+          isStarred: parsed.isStarred,
+          bodyHtml: parsed.bodyHtml,
+          bodyText: parsed.bodyText,
+          rawSize: parsed.rawSize,
+          internalDate: parsed.internalDate,
+          listUnsubscribe: parsed.listUnsubscribe,
+          listUnsubscribePost: parsed.listUnsubscribePost,
+          authResults: parsed.authResults,
+          messageIdHeader: msg.message_id ?? null,
+          referencesHeader: msg.references ?? null,
+          inReplyToHeader: msg.in_reply_to ?? null,
+          imapUid: msg.uid ?? null,
+          imapFolder: msg.folder ?? null,
+        });
+        for (const att of parsed.attachments) {
+          await upsertAttachment({
+            id: `${parsed.id}_${att.gmailAttachmentId}`,
+            messageId: parsed.id,
+            accountId,
+            filename: att.filename,
+            mimeType: att.mimeType,
+            size: att.size,
+            gmailAttachmentId: att.gmailAttachmentId,
+            contentId: att.contentId,
+            isInline: att.isInline,
+          });
+        }
+      };
 
       // Phase 2b: Fetch messages in small IPC-friendly chunks
       for (let chunkStart = 0; chunkStart < uidsToFetch.length; chunkStart += CHUNK_SIZE) {
         const chunkUids = uidsToFetch.slice(chunkStart, chunkStart + CHUNK_SIZE);
+        // Absolute number of messages "processed" once this chunk is done.
+        const chunkEnd = Math.min(chunkStart + chunkUids.length, uidsToFetch.length);
+
+        // Advance the bar the moment a chunk starts downloading, so a large
+        // folder doesn't leave the bar frozen at the previous value until the
+        // whole batch returns.
+        const chunkStartProgress = () =>
+          onProgress?.({
+            phase: "messages",
+            current: fetchedTotal + chunkStart,
+            total: exactTotal,
+            folder: folder.path,
+            fraction:
+              exactTotal > 0
+                ? 0.1 + 0.75 * ((fetchedTotal + chunkStart) / exactTotal)
+                : 0.85,
+          });
+        const chunkEndProgress = () =>
+          onProgress?.({
+            phase: "messages",
+            current: fetchedTotal + chunkEnd,
+            total: exactTotal,
+            folder: folder.path,
+            fraction:
+              exactTotal > 0
+                ? 0.1 + 0.75 * ((fetchedTotal + chunkEnd) / exactTotal)
+                : 0.85,
+          });
+        chunkStartProgress();
+
         let chunkResult;
         try {
           chunkResult = await imapFetchMessages(config, folder.raw_path, chunkUids);
@@ -553,13 +798,23 @@ export async function imapInitialSync(
             try {
               chunkResult = await imapFetchMessages(config, folder.raw_path, chunkUids);
             } catch (retryErr) {
-              console.error(`[imapSync] Chunk retry failed in ${folder.path}:`, retryErr);
+              const msg = retryErr instanceof Error ? retryErr.message : String(retryErr ?? "Unknown error");
+              console.error(`[imapSync] Chunk retry failed in ${folder.path} (${chunkStart}-${chunkEnd}), skipping ${chunkUids.length} messages: ${msg}`);
+              folderSkippedCount += chunkUids.length;
+              chunkEndProgress();
               continue;
             }
           } else {
-            console.error(`[imapSync] Failed to fetch chunk ${chunkStart}-${chunkStart + chunkUids.length} in ${folder.path}:`, chunkErr);
+            const msg = chunkErr instanceof Error ? chunkErr.message : String(chunkErr ?? "Unknown error");
+            console.error(`[imapSync] Failed to fetch chunk ${chunkStart}-${chunkEnd} in ${folder.path}, skipping ${chunkUids.length} messages: ${msg}`);
+            folderSkippedCount += chunkUids.length;
+            chunkEndProgress();
             continue;
           }
+        }
+        if (!chunkResult) {
+          chunkEndProgress();
+          continue;
         }
 
         // Collect parsed data for this chunk to write in a single transaction
@@ -576,82 +831,61 @@ export async function imapInitialSync(
           }
           if (msg.date < cutoffDate) continue;
 
-          const { parsed, threadable } = imapMessageToParsedMessage(
-            msg,
-            accountId,
-            folderMapping.labelId,
-          );
+          try {
+            const { parsed, threadable } = imapMessageToParsedMessage(
+              msg,
+              accountId,
+              folderMapping.labelId,
+            );
 
-          parsed.threadId = parsed.id; // placeholder — updated after threading
-          chunkParsed.push({ parsed, msg, threadable });
+            parsed.threadId = parsed.id; // placeholder — updated after threading
+            chunkParsed.push({ parsed, msg, threadable });
+          } catch (parseErr) {
+            // One malformed message must not abort the whole folder.
+            const m = parseErr instanceof Error ? parseErr.message : String(parseErr ?? "Unknown error");
+            console.error(`[imapSync] Skipping unparseable message UID ${msg.uid} in ${folder.path}: ${m}`);
+            syncErrors.push(`UID ${msg.uid} parse: ${m}`);
+            folderSkippedCount++;
+          }
         }
 
-        // Write entire chunk to DB in a single transaction
+        // Write entire chunk to DB in a single transaction (fast path), but fall
+        // back to per-message writes if the batch transaction fails so a single
+        // bad row can't lose the whole chunk or abort the folder.
+        const failedIds = new Set<string>();
         if (chunkParsed.length > 0) {
-          await withTransaction(async () => {
-            for (const { parsed, msg } of chunkParsed) {
-              // Create placeholder thread first to satisfy FK constraint
-              await upsertThread({
-                id: parsed.id,
-                accountId,
-                subject: parsed.subject,
-                snippet: parsed.snippet,
-                lastMessageAt: parsed.date,
-                messageCount: 1,
-                isRead: parsed.isRead,
-                isStarred: parsed.isStarred,
-                isImportant: false,
-                hasAttachments: parsed.hasAttachments,
-              });
-              await upsertMessage({
-                id: parsed.id,
-                accountId,
-                threadId: parsed.id,
-                fromAddress: parsed.fromAddress,
-                fromName: parsed.fromName,
-                toAddresses: parsed.toAddresses,
-                ccAddresses: parsed.ccAddresses,
-                bccAddresses: parsed.bccAddresses,
-                replyTo: parsed.replyTo,
-                subject: parsed.subject,
-                snippet: parsed.snippet,
-                date: parsed.date,
-                isRead: parsed.isRead,
-                isStarred: parsed.isStarred,
-                bodyHtml: parsed.bodyHtml,
-                bodyText: parsed.bodyText,
-                rawSize: parsed.rawSize,
-                internalDate: parsed.internalDate,
-                listUnsubscribe: parsed.listUnsubscribe,
-                listUnsubscribePost: parsed.listUnsubscribePost,
-                authResults: parsed.authResults,
-                messageIdHeader: msg.message_id ?? null,
-                referencesHeader: msg.references ?? null,
-                inReplyToHeader: msg.in_reply_to ?? null,
-                imapUid: msg.uid ?? null,
-                imapFolder: msg.folder ?? null,
-              });
-
-              // Store attachments
-              for (const att of parsed.attachments) {
-                await upsertAttachment({
-                  id: `${parsed.id}_${att.gmailAttachmentId}`,
-                  messageId: parsed.id,
-                  accountId,
-                  filename: att.filename,
-                  mimeType: att.mimeType,
-                  size: att.size,
-                  gmailAttachmentId: att.gmailAttachmentId,
-                  contentId: att.contentId,
-                  isInline: att.isInline,
+          try {
+            await withTransaction(async () => {
+              for (const item of chunkParsed) {
+                await storeOneMessage(item);
+              }
+            });
+          } catch (chunkStoreErr) {
+            const m = chunkStoreErr instanceof Error ? chunkStoreErr.message : String(chunkStoreErr ?? "Unknown error");
+            console.error(
+              `[imapSync] Chunk DB write failed in ${folder.path} (${chunkStart}-${chunkEnd}); retrying message-by-message: ${m}`,
+            );
+            for (const item of chunkParsed) {
+              try {
+                await withTransaction(async () => {
+                  await storeOneMessage(item);
                 });
+              } catch (oneErr) {
+                const om = oneErr instanceof Error ? oneErr.message : String(oneErr ?? "Unknown error");
+                console.error(
+                  `[imapSync] Skipping message ${item.parsed.id} in ${folder.path} (store failed): ${om}`,
+                );
+                syncErrors.push(`message ${item.parsed.id} store: ${om}`);
+                failedIds.add(item.parsed.id);
+                folderSkippedCount++;
               }
             }
-          });
+          }
         }
 
         // Keep only lightweight data in memory for threading
         for (const { parsed, threadable } of chunkParsed) {
+          if (failedIds.has(parsed.id)) continue;
           const meta: MessageMeta = {
             id: parsed.id,
             rfcMessageId: threadable.messageId,
@@ -677,20 +911,44 @@ export async function imapInitialSync(
           }
         }
 
-        folderStoredCount += chunkParsed.length;
-        storedCount += chunkParsed.length;
+        const storedThisChunk = chunkParsed.length - failedIds.size;
+        folderStoredCount += storedThisChunk;
+        storedCount += storedThisChunk;
 
-        // Report progress after each chunk (not just each folder)
-        onProgress?.({
-          phase: "messages",
-          current: fetchedTotal + Math.min(chunkStart + CHUNK_SIZE, uidsToFetch.length),
-          total: totalEstimate,
-          folder: folder.path,
-        });
+        // Report progress after each chunk completes. `current` is the real
+        // count against the real total, so the bar advances by the actual work
+        // done instead of crawling against a whole-mailbox estimate.
+        chunkEndProgress();
+
+        // Durable per-chunk checkpoint: save how far we've gotten so a failure
+        // in a later chunk of this folder can't reset progress back to zero.
+        if (lastUid > 0) {
+          try {
+            await upsertFolderSyncState({
+              account_id: accountId,
+              folder_path: folder.raw_path,
+              uidvalidity,
+              last_uid: lastUid,
+              modseq: null,
+              last_sync_at: Math.floor(Date.now() / 1000),
+            });
+          } catch (ckErr) {
+            console.warn(
+              `[imapSync] Failed to persist chunk checkpoint for ${folder.path}:`,
+              ckErr,
+            );
+          }
+        }
       }
 
       totalMessagesFound += folderFetchedCount;
       fetchedTotal += uidsToFetch.length;
+
+      if (folderSkippedCount > 0) {
+        console.warn(
+          `[imapSync] Folder ${folder.path}: skipped ${folderSkippedCount} messages after fetch errors`,
+        );
+      }
 
       if (dateFallbackCount > 0) {
         console.warn(
@@ -702,15 +960,16 @@ export async function imapInitialSync(
         `[imapSync] Folder ${folder.path}: ${uidsToFetch.length} UIDs, ${folderFetchedCount} fetched, ${folderStoredCount} after date filter`,
       );
 
-      // Update folder sync state
-      await upsertFolderSyncState({
-        account_id: accountId,
-        folder_path: folder.raw_path,
-        uidvalidity,
-        last_uid: lastUid,
-        modseq: null,
-        last_sync_at: Math.floor(Date.now() / 1000),
-      });
+      if (syncErrors.length > 0) {
+        await persistSyncError(
+          JSON.stringify({
+            at: Date.now(),
+            folder: folder.path,
+            skipped: folderSkippedCount,
+            errors: syncErrors.slice(0, 5),
+          }),
+        );
+      }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err ?? "Unknown error");
       console.error(`[imapSync] Failed to sync folder ${folder.path}:`, err);
@@ -718,7 +977,37 @@ export async function imapInitialSync(
       if (isConnectionError(err)) {
         consecutiveFailures++;
       }
+      await persistSyncError(
+        JSON.stringify({
+          at: Date.now(),
+          folder: folder.path,
+          error: errMsg,
+          skipped: folderSkippedCount,
+          details: syncErrors.slice(0, 5),
+        }),
+      );
       // Continue with next folder
+    }
+
+    // Durable checkpoint: persist whatever progress we actually reached, even if
+    // the folder above threw. Together with the per-chunk checkpoints this means
+    // a single bad message can never force a full re-download of the folder.
+    if (lastUid > 0) {
+      try {
+        await upsertFolderSyncState({
+          account_id: accountId,
+          folder_path: folder.raw_path,
+          uidvalidity,
+          last_uid: lastUid,
+          modseq: null,
+          last_sync_at: Math.floor(Date.now() / 1000),
+        });
+      } catch (ckErr) {
+        console.warn(
+          `[imapSync] Failed to persist folder checkpoint for ${folder.path}:`,
+          ckErr,
+        );
+      }
     }
   }
 
@@ -730,7 +1019,7 @@ export async function imapInitialSync(
   // ---------------------------------------------------------------------------
   // Phase 3: Thread messages (lightweight — only IDs + headers in memory)
   // ---------------------------------------------------------------------------
-  onProgress?.({ phase: "threading", current: 0, total: allThreadable.length });
+  onProgress?.({ phase: "threading", current: 0, total: allThreadable.length, fraction: 0.85 });
   const threadGroups = buildThreads(allThreadable);
   console.log(
     `[imapSync] Threading: ${allThreadable.length} messages → ${threadGroups.length} thread groups`,
@@ -739,7 +1028,7 @@ export async function imapInitialSync(
   // ---------------------------------------------------------------------------
   // Phase 4: Create thread records + batch-update message thread IDs
   // ---------------------------------------------------------------------------
-  onProgress?.({ phase: "storing_threads", current: 0, total: threadGroups.length });
+  onProgress?.({ phase: "storing_threads", current: 0, total: threadGroups.length, fraction: 0.95 });
 
   for (let batchStart = 0; batchStart < threadGroups.length; batchStart += THREAD_BATCH_SIZE) {
     const batch = threadGroups.slice(batchStart, batchStart + THREAD_BATCH_SIZE);
@@ -813,6 +1102,11 @@ export async function imapInitialSync(
       phase: "storing_threads",
       current: Math.min(batchStart + THREAD_BATCH_SIZE, threadGroups.length),
       total: threadGroups.length,
+      fraction:
+        threadGroups.length > 0
+          ? 0.95 +
+            0.05 * (Math.min(batchStart + THREAD_BATCH_SIZE, threadGroups.length) / threadGroups.length)
+          : 1,
     });
   }
 
@@ -844,6 +1138,12 @@ export async function imapInitialSync(
   // Only mark sync as complete if messages were stored OR no messages exist on server.
   if (storedCount > 0 || totalMessagesFound === 0) {
     await updateAccountSyncState(accountId, `imap-synced-${Date.now()}`);
+    // Clear the durable error marker on a successful sync.
+    try {
+      await setSetting("imap_sync_last_error", "");
+    } catch {
+      /* best-effort diagnostics only */
+    }
   } else {
     console.warn(
       `[imapSync] Found ${totalMessagesFound} messages on server but stored 0 — NOT marking sync as complete so it will be retried`,
@@ -854,6 +1154,7 @@ export async function imapInitialSync(
     phase: "done",
     current: storedCount,
     total: storedCount,
+    fraction: 1,
   });
 
   return { messages: [] };
@@ -867,13 +1168,19 @@ export async function imapInitialSync(
  * Perform delta sync for an IMAP account.
  * Fetches only new messages since the last sync using stored UID state.
  */
-export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<SyncResult> {
+export async function imapDeltaSync(
+  accountId: string,
+  daysBack = 90,
+  onProgress?: ImapSyncProgressCallback,
+): Promise<SyncResult> {
   const account = await getAccount(accountId);
   if (!account) {
     throw new Error(`Account ${accountId} not found`);
   }
 
   const config = buildImapConfig(account);
+
+  onProgress?.({ phase: "checking", current: 0, total: 0 });
 
   // Get all folders we've synced before
   const syncStates = await getAllFolderSyncStates(accountId);
@@ -887,10 +1194,13 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
   if (cachedFolders) {
     syncableFolders = getSyncableFolders(cachedFolders);
   } else {
+    onProgress?.({ phase: "folders", current: 0, total: 0 });
     const allFolders = await imapListFolders(config);
     setCachedFolders(accountId, allFolders);
     syncableFolders = getSyncableFolders(allFolders);
-    await syncFoldersToLabels(accountId, syncableFolders);
+    await syncFoldersToLabels(accountId, syncableFolders, (current, total) => {
+      onProgress?.({ phase: "folders", current, total });
+    });
   }
 
   const syncStateMap = new Map(syncStates.map((s) => [s.folder_path, s]));
@@ -906,6 +1216,9 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
   // Handle new folders: search for UIDs then fetch in chunks
   let consecutiveFailures = 0;
   const deltaFolderErrors: string[] = [];
+  let deltaFetched = 0;
+  const reportDeltaMessages = () =>
+    onProgress?.({ phase: "messages", current: deltaFetched, total: 0 });
   for (const folder of newFolders) {
     // Circuit breaker: skip remaining new folders after too many failures
     if (consecutiveFailures >= CIRCUIT_BREAKER_MAX_FAILURES) {
@@ -942,6 +1255,9 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
         allThreadable.push(threadable);
         allImapMsgs.set(parsed.id, msg);
       }
+
+      deltaFetched += messages.length;
+      reportDeltaMessages();
 
       await upsertFolderSyncState({
         account_id: accountId,
@@ -1048,6 +1364,9 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
             allImapMsgs.set(parsed.id, msg);
           }
 
+          deltaFetched += messages.length;
+          reportDeltaMessages();
+
           await upsertFolderSyncState({
             account_id: accountId,
             folder_path: folder.raw_path,
@@ -1078,6 +1397,9 @@ export async function imapDeltaSync(accountId: string, daysBack = 365): Promise<
           allThreadable.push(threadable);
           allImapMsgs.set(parsed.id, msg);
         }
+
+        deltaFetched += messages.length;
+        reportDeltaMessages();
 
         await upsertFolderSyncState({
           account_id: accountId,

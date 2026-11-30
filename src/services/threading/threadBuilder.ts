@@ -68,6 +68,17 @@ export function normalizeSubject(subject: string | null): string {
 }
 
 /**
+ * Whether a subject carries an explicit reply/forward prefix (Re:, Fwd:, Fw:).
+ * Used to decide if two messages with the same normalized subject are really
+ * part of one conversation. Sender-automation mail (alerts, digests) shares a
+ * subject but never carries a reply prefix, so it must not be merged.
+ */
+export function hasReplyPrefix(subject: string | null): boolean {
+  if (!subject) return false;
+  return /^\s*(?:re|fwd|fw)\s*:/i.test(subject);
+}
+
+/**
  * Parse a References header into individual Message-IDs.
  * Handles angle-bracket-delimited IDs and bare IDs separated by whitespace.
  */
@@ -262,7 +273,16 @@ export function buildThreads(messages: ThreadableMessage[]): ThreadGroup[] {
         linkParentChild(root, existing);
         subjectMap.set(normalized, root);
       } else {
-        // Both have messages — merge the newer under the older
+        // Both have messages. Only merge when at least one subject carries an
+        // explicit reply/forward prefix — otherwise these are unrelated emails
+        // that merely share a subject (e.g. recurring automation alerts).
+        if (
+          !hasReplyPrefix(existing.message?.subject ?? null) &&
+          !hasReplyPrefix(root.message?.subject ?? null)
+        ) {
+          continue;
+        }
+        // Merge the newer under the older
         const existingDate = existing.message?.date ?? 0;
         const rootDate = root.message?.date ?? 0;
         if (existingDate <= rootDate) {

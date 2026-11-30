@@ -88,41 +88,54 @@ export function navigateToLabel(
 }
 
 /**
+ * Params of the deepest matched route, as decoded by the router.
+ *
+ * Read from router.state.matches instead of location.pathname: the pathname
+ * keeps params URL-encoded (e.g. IMAP label ids like "folder-INBOX/SSL证书"
+ * appear as "folder-INBOX%2FSSL证书"), so re-extracting them from the raw
+ * pathname and passing them back to router.navigate() would double-encode
+ * the value and break the target route.
+ */
+function currentParams(): Record<string, string> {
+  const matches = router.state.matches;
+  const last = matches[matches.length - 1];
+  return (last?.params ?? {}) as Record<string, string>;
+}
+
+/**
  * Navigate to a thread within the current mail context.
  * Appends /thread/$threadId to the current route.
  */
 export function navigateToThread(threadId: string): void {
   const { location } = router.state;
   const pathname = location.pathname;
+  const { label, labelId, folderId } = currentParams();
 
   // Already on a mail/$label route
-  const mailMatch = pathname.match(/^\/mail\/([^/]+)/);
-  if (mailMatch) {
+  if (pathname.startsWith("/mail/") && label) {
     router.navigate({
       to: "/mail/$label/thread/$threadId",
-      params: { label: mailMatch[1]!, threadId },
+      params: { label, threadId },
       search: location.search as Record<string, string>,
     });
     return;
   }
 
   // On a custom label route
-  const labelMatch = pathname.match(/^\/label\/([^/]+)/);
-  if (labelMatch) {
+  if (pathname.startsWith("/label/") && labelId) {
     router.navigate({
       to: "/label/$labelId/thread/$threadId",
-      params: { labelId: labelMatch[1]!, threadId },
+      params: { labelId, threadId },
       search: location.search as Record<string, string>,
     });
     return;
   }
 
   // On a smart folder route
-  const sfMatch = pathname.match(/^\/smart-folder\/([^/]+)/);
-  if (sfMatch) {
+  if (pathname.startsWith("/smart-folder/") && folderId) {
     router.navigate({
       to: "/smart-folder/$folderId/thread/$threadId",
-      params: { folderId: sfMatch[1]!, threadId },
+      params: { folderId, threadId },
       search: location.search as Record<string, string>,
     });
     return;
@@ -155,33 +168,31 @@ export function navigateToHelp(topic = "getting-started"): void {
 export function navigateBack(): void {
   const { location } = router.state;
   const pathname = location.pathname;
+  const { label, labelId, folderId } = currentParams();
 
   // If on a thread sub-route, go to parent
-  const mailThreadMatch = pathname.match(/^\/mail\/([^/]+)\/thread\//);
-  if (mailThreadMatch) {
+  if (pathname.match(/^\/mail\/[^/]+\/thread\//) && label) {
     router.navigate({
       to: "/mail/$label",
-      params: { label: mailThreadMatch[1]! },
+      params: { label },
       search: location.search as Record<string, string>,
     });
     return;
   }
 
-  const labelThreadMatch = pathname.match(/^\/label\/([^/]+)\/thread\//);
-  if (labelThreadMatch) {
+  if (pathname.match(/^\/label\/[^/]+\/thread\//) && labelId) {
     router.navigate({
       to: "/label/$labelId",
-      params: { labelId: labelThreadMatch[1]! },
+      params: { labelId },
       search: location.search as Record<string, string>,
     });
     return;
   }
 
-  const sfThreadMatch = pathname.match(/^\/smart-folder\/([^/]+)\/thread\//);
-  if (sfThreadMatch) {
+  if (pathname.match(/^\/smart-folder\/[^/]+\/thread\//) && folderId) {
     router.navigate({
       to: "/smart-folder/$folderId",
-      params: { folderId: sfThreadMatch[1]! },
+      params: { folderId },
       search: location.search as Record<string, string>,
     });
     return;

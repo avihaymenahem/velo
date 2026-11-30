@@ -52,11 +52,16 @@ export function createCustomProvider(baseUrl: string, apiKey: string, model: str
 
     async testConnection(): Promise<boolean> {
       try {
-        await client.chat.completions.create({
-          model,
-          max_tokens: 10,
-          messages: [{ role: "user", content: "Say hi" }],
-        });
+        await client.chat.completions.create(
+          {
+            model,
+            max_tokens: 10,
+            messages: [{ role: "user", content: "Say hi" }],
+          },
+          // A wedged gateway would otherwise leave the Test button spinning for
+          // the SDK's 10-minute default timeout.
+          { timeout: 15_000 },
+        );
         return true;
       } catch {
         return false;

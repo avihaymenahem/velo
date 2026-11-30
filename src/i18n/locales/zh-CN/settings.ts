@@ -246,6 +246,7 @@ export const settings: Record<string, string> = {
   "Full resync": "完整重新同步",
   "Re-download all emails from scratch": "从头重新下载所有邮件",
   "Changes apply on the next full resync.": "更改将在下次完整重新同步时生效。",
+  "Only this time range is fetched on the first sync; later syncs only fetch new mail. Changes apply on the next full resync.": "首次同步只拉取此时间范围内的邮件；之后仅同步新邮件。更改将在下次完整重新同步时生效。",
   "Sync now": "立即同步",
   "Resync": "重新同步",
   "Resyncing...": "正在重新同步...",

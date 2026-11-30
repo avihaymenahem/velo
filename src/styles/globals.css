@@ -319,6 +319,20 @@ body {
   to { transform: translateX(100%); }
 }
 
+/* Indeterminate sync progress bar segment */
+@keyframes syncIndeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(400%); }
+}
+
+.sync-indeterminate {
+  animation: syncIndeterminate 1.2s ease-in-out infinite;
+}
+
+.reduce-motion .sync-indeterminate {
+  animation-duration: 2.4s;
+}
+
 @keyframes countdownBar {
   from { width: 100%; }
   to { width: 0%; }

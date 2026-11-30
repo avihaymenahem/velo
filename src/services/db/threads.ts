@@ -158,6 +158,25 @@ export async function upsertThread(thread: {
   );
 }
 
+/**
+ * Read just the thread-level read/starred flags, or null when the thread does
+ * not exist yet. Used by incremental sync to merge batch flags monotonically
+ * instead of overwriting user state.
+ */
+export async function getThreadReadState(
+  accountId: string,
+  threadId: string,
+): Promise<{ isRead: boolean; isStarred: boolean } | null> {
+  const db = await getDb();
+  const rows = await db.select<{ is_read: number; is_starred: number }[]>(
+    "SELECT is_read, is_starred FROM threads WHERE account_id = $1 AND id = $2",
+    [accountId, threadId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return { isRead: row.is_read === 1, isStarred: row.is_starred === 1 };
+}
+
 export async function setThreadLabels(
   accountId: string,
   threadId: string,
@@ -176,6 +195,96 @@ export async function setThreadLabels(
       [accountId, threadId, labelId],
     );
   }
+}
+
+/**
+ * Add labels to a thread without removing the ones it already has.
+ * Used for incremental sync, where a batch only knows the labels of the
+ * messages it touched and must not clobber labels learned from older messages.
+ */
+export async function addThreadLabels(
+  accountId: string,
+  threadId: string,
+  labelIds: string[],
+): Promise<void> {
+  if (labelIds.length === 0) return;
+  const db = await getDb();
+  for (const labelId of labelIds) {
+    await db.execute(
+      "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, $3)",
+      [accountId, threadId, labelId],
+    );
+  }
+}
+
+/**
+ * Set or clear a single label on a thread.
+ */
+export async function setThreadLabelPresence(
+  accountId: string,
+  threadId: string,
+  labelId: string,
+  present: boolean,
+): Promise<void> {
+  const db = await getDb();
+  if (present) {
+    await db.execute(
+      "INSERT OR IGNORE INTO thread_labels (account_id, thread_id, label_id) VALUES ($1, $2, $3)",
+      [accountId, threadId, labelId],
+    );
+  } else {
+    await db.execute(
+      "DELETE FROM thread_labels WHERE account_id = $1 AND thread_id = $2 AND label_id = $3",
+      [accountId, threadId, labelId],
+    );
+  }
+}
+
+/**
+ * Recompute a thread's denormalized metadata (message count, attachment flag,
+ * last message time, subject, snippet) from ALL of its messages in the DB.
+ * Incremental sync only holds the messages in the current batch, so recomputing
+ * from the DB prevents it from shrinking counts based on the batch alone.
+ *
+ * NOTE: is_read / is_starred are intentionally NOT derived from message rows.
+ * Older app versions updated only the thread-level flags (mark-read / star)
+ * without touching messages, so per-message flags can be stale and would flip
+ * threads back to unread/unstarred. The caller sets those thread-level flags
+ * monotonically instead.
+ */
+export async function recomputeThreadAggregates(
+  accountId: string,
+  threadId: string,
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE threads SET
+       message_count = (
+         SELECT COUNT(*) FROM messages m
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id
+       ),
+       last_message_at = (
+         SELECT MAX(m.date) FROM messages m
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id
+       ),
+       subject = (
+         SELECT m.subject FROM messages m
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id
+         ORDER BY m.date ASC LIMIT 1
+       ),
+       snippet = (
+         SELECT m.snippet FROM messages m
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id
+         ORDER BY m.date DESC LIMIT 1
+       ),
+       has_attachments = CASE WHEN EXISTS (
+         SELECT 1 FROM attachments a
+         JOIN messages m ON m.account_id = a.account_id AND m.id = a.message_id
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id
+       ) THEN 1 ELSE 0 END
+     WHERE account_id = $1 AND id = $2`,
+    [accountId, threadId],
+  );
 }
 
 export async function getThreadLabelIds(

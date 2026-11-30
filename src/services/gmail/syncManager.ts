@@ -14,17 +14,22 @@ import { upsertCalendarEvent, deleteEventByRemoteId } from "../db/calendarEvents
 const SYNC_INTERVAL_MS = 60_000; // 60 seconds — delta syncs are lightweight (single API call when idle)
 
 /** Map IMAP sync phases to the SyncProgress phases the UI understands. */
-function mapImapPhase(phase: string): "labels" | "threads" | "messages" | "done" {
-  if (phase === "folders") return "labels";
+function mapImapPhase(phase: string): "labels" | "folders" | "threads" | "messages" | "checking" | "done" {
+  if (phase === "folders") return "folders";
   if (phase === "threading" || phase === "storing_threads") return "threads";
   if (phase === "messages") return "messages";
+  if (phase === "checking") return "checking";
   if (phase === "done") return "done";
-  return phase as "labels" | "threads" | "messages" | "done";
+  return phase as "labels" | "folders" | "threads" | "messages" | "checking" | "done";
 }
 
 let syncTimer: ReturnType<typeof setInterval> | null = null;
 let syncPromise: Promise<void> | null = null;
 let pendingAccountIds: string[] | null = null;
+// Accounts in the active run. Used to drop duplicate re-queues of an account
+// that is already syncing (the 60s timer would otherwise restart a long
+// initial sync on every tick).
+let activeAccountIds = new Set<string>();
 
 export type SyncStatusCallback = (
   accountId: string,
@@ -54,12 +59,14 @@ async function syncGmailAccount(accountId: string): Promise<void> {
   }
 
   const syncPeriodStr = await getSetting("sync_period_days");
-  const syncDays = parseInt(syncPeriodStr ?? "365", 10) || 365;
+  const syncDays = parseInt(syncPeriodStr ?? "90", 10) || 90;
 
   if (account.history_id) {
     // Delta sync
     try {
-      await deltaSync(client, accountId, account.history_id);
+      await deltaSync(client, accountId, account.history_id, (progress) => {
+        statusCallback?.(accountId, "syncing", progress);
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err ?? "");
       if (message === "HISTORY_EXPIRED") {
@@ -95,11 +102,18 @@ async function syncImapAccount(accountId: string): Promise<void> {
   }
 
   const syncPeriodStr = await getSetting("sync_period_days");
-  const syncDays = parseInt(syncPeriodStr ?? "365", 10) || 365;
+  const syncDays = parseInt(syncPeriodStr ?? "90", 10) || 90;
 
   if (account.history_id) {
     // Delta sync — IMAP uses folder-level UID tracking
-    const result = await imapDeltaSync(accountId, syncDays);
+    const result = await imapDeltaSync(accountId, syncDays, (progress) => {
+      statusCallback?.(accountId, "syncing", {
+        phase: mapImapPhase(progress.phase),
+        current: progress.current,
+        total: progress.total,
+        fraction: progress.fraction,
+      });
+    });
 
     // Recovery: if delta sync found nothing new but the DB has no threads,
     // the previous initial sync likely failed or stored data incorrectly.
@@ -115,6 +129,7 @@ async function syncImapAccount(accountId: string): Promise<void> {
             phase: mapImapPhase(progress.phase),
             current: progress.current,
             total: progress.total,
+            fraction: progress.fraction,
           });
         });
       }
@@ -126,6 +141,7 @@ async function syncImapAccount(accountId: string): Promise<void> {
         phase: mapImapPhase(progress.phase),
         current: progress.current,
         total: progress.total,
+        fraction: progress.fraction,
       });
     });
   }
@@ -239,10 +255,26 @@ async function syncAccountInternal(accountId: string): Promise<void> {
     // since those emit progress via statusCallback inside syncImapAccount.
     statusCallback?.(accountId, "done");
 
-    // Fire-and-forget post-sync AI passes: categorize new inbox threads,
-    // then classify their processing priority. Hooked here (not inside
-    // deltaSync) so IMAP accounts get them too.
-    import("@/services/ai/categorizationManager")
+    // Fire-and-forget post-sync passes:
+    // 0. IMAP only: one-time repair of labels/aggregates left wrong by older
+    //    sync versions (runs before categorization so repaired INBOX labels
+    //    are visible to it).
+    // 1. Rule-categorize any new inbox thread that has no category yet (cheap,
+    //    runs every sync so mid-session IMAP mail never stays in Primary by
+    //    accident).
+    // 2. Let the AI refine those rule categories (no-op without an AI provider).
+    // 3. Classify processing priority.
+    const repairStep =
+      account.provider === "imap"
+        ? import("@/services/imap/repairThreads").then(({ repairImapThreadsIfNeeded }) =>
+            repairImapThreadsIfNeeded(accountId),
+          )
+        : Promise.resolve();
+
+    repairStep
+      .then(() => import("@/services/categorization/backfillService"))
+      .then(({ backfillUncategorizedThreads }) => backfillUncategorizedThreads(accountId))
+      .then(() => import("@/services/ai/categorizationManager"))
       .then(({ categorizeNewThreads }) => categorizeNewThreads(accountId))
       .then(() => import("@/services/priority/prioritizeManager"))
       .then(({ prioritizeNewThreads }) => prioritizeNewThreads(accountId))
@@ -261,14 +293,19 @@ async function syncAccountInternal(accountId: string): Promise<void> {
 
 async function runSync(accountIds: string[]): Promise<void> {
   if (syncPromise) {
-    // Queue these accounts, merging with any already-pending IDs
+    // Queue only accounts that are NOT already being synced. Re-requesting an
+    // account that is currently running must not queue a duplicate re-run —
+    // otherwise a long initial sync gets restarted every timer tick.
     const existing = new Set(pendingAccountIds ?? []);
-    for (const id of accountIds) existing.add(id);
-    pendingAccountIds = [...existing];
+    for (const id of accountIds) {
+      if (!activeAccountIds.has(id)) existing.add(id);
+    }
+    pendingAccountIds = existing.size > 0 ? [...existing] : null;
     return syncPromise;
   }
 
   syncPromise = (async () => {
+    activeAccountIds = new Set(accountIds);
     try {
       // Sync accounts in parallel — a slow account no longer delays the
       // others. Per-account errors are caught inside syncAccountInternal,
@@ -276,6 +313,7 @@ async function runSync(accountIds: string[]): Promise<void> {
       await Promise.all(accountIds.map((id) => syncAccountInternal(id)));
     } finally {
       syncPromise = null;
+      activeAccountIds = new Set();
     }
 
     // Drain the queue — if something was queued while we were syncing, run it now

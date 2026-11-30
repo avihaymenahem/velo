@@ -4,6 +4,7 @@ import {
   getLabelsForMessage,
   getSyncableFolders,
   syncFoldersToLabels,
+  isInboxSubfolder,
 } from "./folderMapper";
 import { createMockImapFolder } from "@/test/mocks";
 import type { ImapFolder } from "./tauriCommands";
@@ -209,6 +210,41 @@ describe("getLabelsForMessage", () => {
     expect(labels).toContain("INBOX");
     expect(labels).toContain("UNREAD");
     expect(labels).toContain("STARRED");
+  });
+
+  it("adds INBOX for a user folder that is a subfolder of INBOX", () => {
+    const mapping = {
+      labelId: "folder-INBOX/Work",
+      labelName: "Work",
+      type: "user",
+    };
+    const labels = getLabelsForMessage(mapping, true, false, false);
+    expect(labels).toContain("folder-INBOX/Work");
+    expect(labels).toContain("INBOX");
+  });
+
+  it("does not add INBOX for a user folder outside INBOX", () => {
+    const mapping = {
+      labelId: "folder-Archive2024",
+      labelName: "Archive2024",
+      type: "user",
+    };
+    const labels = getLabelsForMessage(mapping, true, false, false);
+    expect(labels).not.toContain("INBOX");
+  });
+});
+
+describe("isInboxSubfolder", () => {
+  it("is true for INBOX subfolders (any case, nested)", () => {
+    expect(isInboxSubfolder("INBOX/Work")).toBe(true);
+    expect(isInboxSubfolder("inbox/Projects/2024")).toBe(true);
+    expect(isInboxSubfolder("INBOX\\Work")).toBe(true);
+  });
+
+  it("is false for INBOX itself and unrelated folders", () => {
+    expect(isInboxSubfolder("INBOX")).toBe(false);
+    expect(isInboxSubfolder("Sent")).toBe(false);
+    expect(isInboxSubfolder("INBOX-Work")).toBe(false);
   });
 });
 

@@ -22,9 +22,18 @@ async function loadAutoArchiveCategories(): Promise<Set<string>> {
 }
 
 export interface SyncProgress {
-  phase: "labels" | "threads" | "messages" | "done";
+  phase: "labels" | "folders" | "threads" | "messages" | "checking" | "done";
   current: number;
   total: number;
+  /**
+   * Optional overall progress for this account, 0–1. When a sync driver knows
+   * the true phase ordering and costs (e.g. IMAP: folders → messages → threads),
+   * it reports this directly so the bar is monotonic. When omitted, the
+   * aggregator falls back to weighting `current`/`total` by phase.
+   */
+  fraction?: number;
+  /** Folder currently being synced (IMAP), for display. */
+  folder?: string;
 }
 
 export type SyncProgressCallback = (progress: SyncProgress) => void;
@@ -183,7 +192,7 @@ export async function syncLabels(
 export async function initialSync(
   client: GmailClient,
   accountId: string,
-  daysBack = 365,
+  daysBack = 90,
   onProgress?: SyncProgressCallback,
 ): Promise<void> {
   // Phase 1: Sync labels
@@ -295,8 +304,10 @@ export async function deltaSync(
   client: GmailClient,
   accountId: string,
   lastHistoryId: string,
+  onProgress?: SyncProgressCallback,
 ): Promise<void> {
   try {
+    onProgress?.({ phase: "checking", current: 0, total: 0 });
     // Paginate through all history pages
     const affectedThreadIds = new Set<string>();
     const newInboxMessageIds = new Set<string>();
@@ -356,8 +367,10 @@ export async function deltaSync(
 
     // Re-fetch affected threads in parallel (max 5 concurrent)
     const threadIds = [...affectedThreadIds];
+    let deltaProgress = 0;
     await parallelLimit(
       threadIds.map((threadId) => async () => {
+        onProgress?.({ phase: "messages", current: ++deltaProgress, total: threadIds.length });
         try {
           // Skip metadata overwrite for threads with pending local changes
           const pendingOps = await getPendingOpsForResource(accountId, threadId);

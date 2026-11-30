@@ -73,7 +73,8 @@ import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { ImapFetchRangeBanner } from "./components/ui/ImapFetchRangeBanner";
 import { UpdateToast } from "./components/ui/UpdateToast";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { formatSyncError } from "./utils/networkErrors";
+import { SyncProgressBar } from "./components/ui/SyncProgressBar";
+import { aggregateSync, type AccountSyncState } from "./utils/syncProgress";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
 import type { ColorThemeId } from "./constants/themes";
 import { router } from "./router";
@@ -106,8 +107,7 @@ export default function App() {
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [initialized, setInitialized] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
-  const [syncStatusIsError, setSyncStatusIsError] = useState(false);
+  const [syncStates, setSyncStates] = useState<Map<string, AccountSyncState>>(new Map());
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [showAskInbox, setShowAskInbox] = useState(false);
@@ -402,27 +402,17 @@ export default function App() {
   useEffect(() => {
     const unsub = onSyncStatus((accountId, status, progress, error) => {
       if (status === "syncing") {
-        if (progress) {
-          if (progress.phase === "messages") {
-            setSyncStatus(
-              t("Syncing: {current}/{total} messages", { current: progress.current, total: progress.total }),
-            );
-          } else if (progress.phase === "labels") {
-            setSyncStatus(t("Syncing labels..."));
-          } else if (progress.phase === "threads") {
-            setSyncStatus(t("Building threads... ({current}/{total})", { current: progress.current, total: progress.total }));
-          }
-        } else {
-          setSyncStatus(t("Syncing..."));
-        }
-        setSyncStatusIsError(false);
+        setSyncStates((prev) => {
+          const next = new Map(prev);
+          next.set(accountId, { status: "syncing", progress });
+          return next;
+        });
       } else if (status === "done") {
-        setSyncStatus(t("Sync complete"));
-        setSyncStatusIsError(false);
-        setTimeout(() => {
-          setSyncStatus(null);
-          setSyncStatusIsError(false);
-        }, 2_000);
+        setSyncStates((prev) => {
+          const next = new Map(prev);
+          next.set(accountId, { status: "done" });
+          return next;
+        });
         window.dispatchEvent(new Event("velo-sync-done"));
         updateBadgeCount();
 
@@ -434,19 +424,28 @@ export default function App() {
             .catch((err) => console.error("Backfill error:", err));
         }
       } else if (status === "error") {
-        setSyncStatusIsError(true);
-        setSyncStatus(error ? t("Sync failed: {error}", { error: formatSyncError(error) }) : t("Sync failed"));
+        setSyncStates((prev) => {
+          const next = new Map(prev);
+          next.set(accountId, { status: "error", error });
+          return next;
+        });
         // Still dispatch sync-done so the UI refreshes with any partially stored data
         window.dispatchEvent(new Event("velo-sync-done"));
-        // Auto-clear the error after 8 seconds
-        setTimeout(() => {
-          setSyncStatus(null);
-          setSyncStatusIsError(false);
-        }, 8_000);
       }
     });
     return unsub;
-  }, [t]);
+  }, []);
+
+  // Auto-clear the sync bar once nothing is syncing: 2s after success,
+  // 8s after an error (matching the previous behaviour).
+  useEffect(() => {
+    if (syncStates.size === 0) return;
+    const entries = [...syncStates.values()];
+    if (entries.some((e) => e.status === "syncing")) return;
+    const hasError = entries.some((e) => e.status === "error");
+    const timer = setTimeout(() => setSyncStates(new Map()), hasError ? 8_000 : 2_000);
+    return () => clearTimeout(timer);
+  }, [syncStates]);
 
   // Sync theme class to <html> element
   useEffect(() => {
@@ -565,6 +564,8 @@ export default function App() {
     );
   }
 
+  const syncDisplay = aggregateSync(syncStates);
+
   return (
     <div className="flex flex-col h-screen overflow-hidden text-text-primary">
       <OfflineBanner />
@@ -591,15 +592,7 @@ export default function App() {
       </div>
 
       {/* Sync status bar */}
-      {syncStatus && (
-        <div
-          className={`fixed bottom-0 left-0 right-0 glass-panel text-white text-xs px-4 py-1.5 text-center z-40 animate-[slideUp_200ms_ease-out,fadeIn_200ms_ease-out] ${
-            syncStatusIsError ? "bg-danger/90" : "bg-accent/90"
-          }`}
-        >
-          {syncStatus}
-        </div>
-      )}
+      {syncDisplay && <SyncProgressBar status={syncDisplay} />}
 
       {showAddAccount && (
         <AddAccount

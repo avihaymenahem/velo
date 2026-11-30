@@ -139,6 +139,19 @@ pub fn run() {
             let db_state = db::init(app.handle())?;
             app.manage(db_state);
 
+            // Reclaim transactions left pinned by a dropped/hung frontend call even
+            // when no new commands arrive, so the single writer can never wedge.
+            {
+                let handle = app.handle().clone();
+                let _ = tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        let state = handle.state::<db::DbState>();
+                        db::sweep_stale(state.inner()).await;
+                    }
+                });
+            }
+
             #[cfg(not(target_os = "linux"))]
             {
                 // Build system tray menu

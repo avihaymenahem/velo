@@ -164,7 +164,7 @@ const MIGRATIONS = [
         ('theme', 'system'),
         ('sidebar_collapsed', 'false'),
         ('reading_pane_position', 'right'),
-        ('sync_period_days', '365'),
+        ('sync_period_days', '90'),
         ('notifications_enabled', 'true'),
         ('undo_send_delay_seconds', '5'),
         ('default_font', 'system'),
@@ -809,6 +809,17 @@ const MIGRATIONS = [
 
       CREATE INDEX IF NOT EXISTS idx_thread_categories_pending
         ON thread_categories(account_id) WHERE ai_processed = 0 AND is_manual = 0;
+    `,
+  },
+  {
+    version: 26,
+    description: "Lower default sync period from 365 to 90 days",
+    sql: `
+      -- Existing installs that never changed the setting still hold the old
+      -- default of 365 days. Lower it to 90 so the first sync is much faster.
+      -- Users who deliberately picked another value are left untouched.
+      UPDATE settings SET value = '90'
+        WHERE key = 'sync_period_days' AND value = '365';
     `,
   },
 ];
