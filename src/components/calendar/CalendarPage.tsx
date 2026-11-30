@@ -1,7 +1,19 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useAccountStore } from "@/stores/accountStore";
-import { getCalendarEventsInRangeMulti, upsertCalendarEvent, type DbCalendarEvent } from "@/services/db/calendarEvents";
-import { getVisibleCalendars, getCalendarsForAccount, upsertCalendar, type DbCalendar } from "@/services/db/calendars";
+import {
+  getCalendarEventsAcrossAccounts,
+  upsertCalendarEvent,
+  type DbCalendarEvent,
+} from "@/services/db/calendarEvents";
+import {
+  getAllCalendars,
+  getAllVisibleCalendars,
+  getCalendarsForAccount,
+  upsertCalendar,
+  setCalendarVisibility,
+  type DbCalendar,
+} from "@/services/db/calendars";
+import { getSetting, setSetting } from "@/services/db/settings";
 import { getCalendarProvider, hasCalendarSupport } from "@/services/calendar/providerFactory";
 import type { CalendarEventData, CreateEventInput } from "@/services/calendar/types";
 import { CalendarToolbar, type CalendarView } from "./CalendarToolbar";
@@ -16,9 +28,7 @@ import { useT } from "@/i18n";
 
 export function CalendarPage() {
   const t = useT();
-  const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const accounts = useAccountStore((s) => s.accounts);
-  const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? null;
   const [currentDate, setCurrentDate] = useState(new Date());
   const [view, setView] = useState<CalendarView>("month");
   const [events, setEvents] = useState<DbCalendarEvent[]>([]);
@@ -26,11 +36,17 @@ export function CalendarPage() {
   const [loading, setLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<DbCalendarEvent | null>(null);
-  const [needsReauth, setNeedsReauth] = useState(false);
-  const [calendarError, setCalendarError] = useState<string | null>(null);
-  const [showCalendarList, setShowCalendarList] = useState(false);
+  const [reauthAccountIds, setReauthAccountIds] = useState<string[]>([]);
+  const [calendarErrors, setCalendarErrors] = useState<string[]>([]);
+  const [showCalendarList, setShowCalendarList] = useState(true);
   const [hasCalendar, setHasCalendar] = useState(true);
-  const reauthDoneRef = useRef(false);
+  const [defaultCalendarId, setDefaultCalendarId] = useState("");
+  const reauthDoneRef = useRef<Set<string>>(new Set());
+
+  const accountEmailById = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.email])),
+    [accounts],
+  );
 
   const getRange = useCallback((): { start: Date; end: Date } => {
     const d = new Date(currentDate);
@@ -59,108 +75,101 @@ export function CalendarPage() {
   }, [currentDate, view]);
 
   const loadCalendars = useCallback(async () => {
-    if (!activeAccountId) return;
     try {
-      const supported = await hasCalendarSupport(activeAccountId);
-      setHasCalendar(supported);
-      if (!supported) return;
-
-      const cals = await getCalendarsForAccount(activeAccountId);
+      const cals = await getAllCalendars();
       setCalendars(cals);
     } catch {
       // ignore
     }
-  }, [activeAccountId]);
+  }, []);
 
   const loadEvents = useCallback(async () => {
-    if (!activeAccountId) return;
     setLoading(true);
-
     const { start, end } = getRange();
     const startTs = Math.floor(start.getTime() / 1000);
     const endTs = Math.floor(end.getTime() / 1000);
 
-    // Load from local cache first
+    // Paint from the local cache first, across every account.
     try {
-      const visibleCals = await getVisibleCalendars(activeAccountId);
-      const calendarIds = visibleCals.map((c) => c.id);
-      const cached = await getCalendarEventsInRangeMulti(activeAccountId, calendarIds, startTs, endTs);
+      const visible = await getAllVisibleCalendars();
+      const cached = await getCalendarEventsAcrossAccounts(
+        visible.map((c) => c.id),
+        startTs,
+        endTs,
+      );
       setEvents(cached);
     } catch {
       // ignore cache errors
     }
 
-    // Fetch from provider API
     try {
-      const supported = await hasCalendarSupport(activeAccountId);
-      if (!supported) {
-        setLoading(false);
-        return;
-      }
+      const supportedFlags = await Promise.all(
+        accounts.map(async (account) => [account.id, await hasCalendarSupport(account.id)] as const),
+      );
+      const supportedIds = supportedFlags.filter(([, ok]) => ok).map(([id]) => id);
+      setHasCalendar(supportedIds.length > 0);
+      if (supportedIds.length === 0) return;
 
-      const provider = await getCalendarProvider(activeAccountId);
+      const results = await Promise.allSettled(
+        supportedIds.map((accountId) => syncAccountCalendars(accountId, start, end)),
+      );
 
-      // Discover/update calendars
-      const providerCalendars = await provider.listCalendars();
-      for (const cal of providerCalendars) {
-        await upsertCalendar({
-          accountId: activeAccountId,
-          provider: provider.type,
-          remoteId: cal.remoteId,
-          displayName: cal.displayName,
-          color: cal.color,
-          isPrimary: cal.isPrimary,
-        });
-      }
-
-      // Reload calendars from DB
-      const allCals = await getCalendarsForAccount(activeAccountId);
-      setCalendars(allCals);
-
-      // Fetch events for visible calendars
-      const visibleCals = await getVisibleCalendars(activeAccountId);
-      for (const cal of visibleCals) {
-        const apiEvents = await provider.fetchEvents(
-          cal.remote_id,
-          start.toISOString(),
-          end.toISOString(),
-        );
-
-        for (const event of apiEvents) {
-          await upsertCalendarEventFromProvider(activeAccountId, cal.id, event);
-        }
-      }
-
-      // Reload events from DB
-      const calendarIds = visibleCals.map((c) => c.id);
-      const fresh = await getCalendarEventsInRangeMulti(activeAccountId, calendarIds, startTs, endTs);
-      setEvents(fresh);
-      setNeedsReauth(false);
-      setCalendarError(null);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes("403") || message.includes("insufficient")) {
-        if (reauthDoneRef.current) {
-          reauthDoneRef.current = false;
-          setCalendarError(
-            t("Calendar access is still denied after re-authorization. Make sure the Google Calendar API is enabled in your Google Cloud Console project. Visit console.cloud.google.com → APIs & Services → Enable the \"Google Calendar API\"."),
-          );
+      const reauthIds: string[] = [];
+      const errors: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") return;
+        const accountId = supportedIds[index];
+        if (!accountId) return;
+        const message =
+          result.reason instanceof Error ? result.reason.message : String(result.reason);
+        if (message.includes("403") || message.includes("insufficient")) {
+          if (reauthDoneRef.current.has(accountId)) {
+            errors.push(
+              t("Calendar access is still denied after re-authorization. Make sure the Google Calendar API is enabled in your Google Cloud Console project. Visit console.cloud.google.com → APIs & Services → Enable the \"Google Calendar API\"."),
+            );
+          } else {
+            reauthIds.push(accountId);
+          }
         } else {
-          setNeedsReauth(true);
+          console.error("Failed to load calendar events:", result.reason);
         }
-      } else {
-        console.error("Failed to load calendar events:", err);
-      }
+      });
+
+      setReauthAccountIds(reauthIds);
+      setCalendarErrors(errors);
+
+      const allCals = await getAllCalendars();
+      setCalendars(allCals);
+      const visible = allCals.filter((c) => c.is_visible === 1);
+      const fresh = await getCalendarEventsAcrossAccounts(
+        visible.map((c) => c.id),
+        startTs,
+        endTs,
+      );
+      setEvents(fresh);
+    } catch (err) {
+      console.error("Failed to load calendar events:", err);
     } finally {
       setLoading(false);
     }
-  }, [activeAccountId, getRange, t]);
+  }, [accounts, getRange, t]);
 
   useEffect(() => {
     loadCalendars();
+    getSetting("default_calendar_id").then((id) => setDefaultCalendarId(id ?? ""));
     loadEvents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAccountId, currentDate, view]);
+  }, [accounts.length, currentDate, view]);
+
+  // Background sync writes events for every account; refresh when it lands.
+  useEffect(() => {
+    const handler = () => {
+      loadCalendars();
+      loadEvents();
+    };
+    window.addEventListener("velo-calendar-sync-done", handler);
+    return () => window.removeEventListener("velo-calendar-sync-done", handler);
+  }, [loadCalendars, loadEvents]);
 
   const handlePrev = useCallback(() => {
     setCurrentDate((d) => {
@@ -186,62 +195,53 @@ export function CalendarPage() {
     setCurrentDate(new Date());
   }, []);
 
-  const handleCreateEvent = useCallback(async (eventData: {
-    summary: string;
-    description: string;
-    location: string;
-    startTime: string;
-    endTime: string;
-    calendarId?: string;
-  }) => {
-    if (!activeAccountId) return;
-    try {
-      const provider = await getCalendarProvider(activeAccountId);
+  const handleSetDefaultCalendar = useCallback(async (calendarId: string) => {
+    await setSetting("default_calendar_id", calendarId);
+    setDefaultCalendarId(calendarId);
+  }, []);
 
-      // Find the target calendar
-      let calendarRemoteId: string | undefined;
-      let calendarDbId: string | undefined;
-      if (eventData.calendarId) {
-        const cal = calendars.find((c) => c.id === eventData.calendarId);
-        if (cal) {
-          calendarRemoteId = cal.remote_id;
-          calendarDbId = cal.id;
-        }
+  const handleCreateEvent = useCallback(
+    async (eventData: {
+      summary: string;
+      description: string;
+      location: string;
+      startTime: string;
+      endTime: string;
+      calendarId?: string;
+    }) => {
+      try {
+        const explicit = eventData.calendarId
+          ? calendars.find((c) => c.id === eventData.calendarId)
+          : undefined;
+        const target =
+          explicit ??
+          calendars.find((c) => c.id === defaultCalendarId) ??
+          calendars.find((c) => c.is_primary) ??
+          calendars[0];
+
+        if (!target) return;
+
+        const provider = await getCalendarProvider(target.account_id);
+
+        const input: CreateEventInput = {
+          summary: eventData.summary,
+          description: eventData.description || undefined,
+          location: eventData.location || undefined,
+          startTime: eventData.startTime,
+          endTime: eventData.endTime,
+        };
+
+        const created = await provider.createEvent(target.remote_id, input);
+        await upsertCalendarEventFromProvider(target.account_id, target.id, created);
+
+        setShowCreate(false);
+        loadEvents();
+      } catch (err) {
+        console.error("Failed to create event:", err);
       }
-
-      // Fallback to primary calendar
-      if (!calendarRemoteId) {
-        const primary = calendars.find((c) => c.is_primary) ?? calendars[0];
-        if (primary) {
-          calendarRemoteId = primary.remote_id;
-          calendarDbId = primary.id;
-        }
-      }
-
-      if (!calendarRemoteId) {
-        // For Google, use "primary" as fallback
-        calendarRemoteId = "primary";
-      }
-
-      const input: CreateEventInput = {
-        summary: eventData.summary,
-        description: eventData.description || undefined,
-        location: eventData.location || undefined,
-        startTime: eventData.startTime,
-        endTime: eventData.endTime,
-      };
-
-      const created = await provider.createEvent(calendarRemoteId, input);
-
-      // Save to local DB
-      await upsertCalendarEventFromProvider(activeAccountId, calendarDbId ?? null, created);
-
-      setShowCreate(false);
-      loadEvents();
-    } catch (err) {
-      console.error("Failed to create event:", err);
-    }
-  }, [activeAccountId, calendars, loadEvents]);
+    },
+    [calendars, defaultCalendarId, loadEvents],
+  );
 
   const handleEventClick = useCallback((event: DbCalendarEvent) => {
     setSelectedEvent(event);
@@ -252,7 +252,7 @@ export function CalendarPage() {
     loadEvents();
   }, [loadEvents]);
 
-  if (!activeAccountId) {
+  if (accounts.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center text-text-tertiary text-sm">
         {t("Connect an account to use Calendar")}
@@ -282,27 +282,32 @@ export function CalendarPage() {
         onViewChange={setView}
         onCreateEvent={() => setShowCreate(true)}
         onToggleCalendarList={() => setShowCalendarList((v) => !v)}
-        showCalendarListButton={calendars.length > 1}
+        showCalendarListButton={calendars.length > 0}
       />
 
-      {needsReauth && activeAccount && (
+      {reauthAccountIds.map((accountId) => (
         <CalendarReauthBanner
-          accountId={activeAccount.id}
-          email={activeAccount.email}
+          key={accountId}
+          accountId={accountId}
+          email={accountEmailById.get(accountId) ?? ""}
           onReauthSuccess={() => {
-            reauthDoneRef.current = true;
-            setNeedsReauth(false);
-            setCalendarError(null);
+            reauthDoneRef.current.add(accountId);
+            setReauthAccountIds((ids) => ids.filter((id) => id !== accountId));
+            setCalendarErrors([]);
             loadEvents();
           }}
         />
-      )}
+      ))}
 
-      {calendarError && !needsReauth && (
+      {calendarErrors.length > 0 && reauthAccountIds.length === 0 && (
         <div className="mx-6 my-4 p-4 rounded-lg bg-danger/10 border border-danger/30 flex items-start gap-3">
-          <div>
+          <div className="space-y-1">
             <p className="text-sm font-medium text-text-primary">{t("Calendar access error")}</p>
-            <p className="text-xs text-text-secondary mt-1">{calendarError}</p>
+            {calendarErrors.map((message, index) => (
+              <p key={index} className="text-xs text-text-secondary">
+                {message}
+              </p>
+            ))}
           </div>
         </div>
       )}
@@ -314,11 +319,13 @@ export function CalendarPage() {
       )}
 
       <div className="flex flex-1 min-h-0">
-        {showCalendarList && calendars.length > 1 && (
+        {showCalendarList && calendars.length > 0 && (
           <CalendarList
             calendars={calendars}
+            accountEmails={accountEmailById}
+            defaultCalendarId={defaultCalendarId}
+            onSetDefault={handleSetDefaultCalendar}
             onVisibilityChange={async (calendarId, visible) => {
-              const { setCalendarVisibility } = await import("@/services/db/calendars");
               await setCalendarVisibility(calendarId, visible);
               await loadCalendars();
               loadEvents();
@@ -328,25 +335,13 @@ export function CalendarPage() {
 
         <div className="flex-1 min-w-0">
           {view === "month" && (
-            <MonthView
-              currentDate={currentDate}
-              events={events}
-              onEventClick={handleEventClick}
-            />
+            <MonthView currentDate={currentDate} events={events} onEventClick={handleEventClick} />
           )}
           {view === "week" && (
-            <WeekView
-              currentDate={currentDate}
-              events={events}
-              onEventClick={handleEventClick}
-            />
+            <WeekView currentDate={currentDate} events={events} onEventClick={handleEventClick} />
           )}
           {view === "day" && (
-            <DayView
-              currentDate={currentDate}
-              events={events}
-              onEventClick={handleEventClick}
-            />
+            <DayView currentDate={currentDate} events={events} onEventClick={handleEventClick} />
           )}
         </div>
       </div>
@@ -354,6 +349,8 @@ export function CalendarPage() {
       {showCreate && (
         <EventCreateModal
           calendars={calendars}
+          defaultCalendarId={defaultCalendarId}
+          accountEmails={accountEmailById}
           onClose={() => setShowCreate(false)}
           onCreate={handleCreateEvent}
         />
@@ -363,13 +360,54 @@ export function CalendarPage() {
         <EventDetailModal
           event={selectedEvent}
           calendars={calendars}
-          accountId={activeAccountId}
+          accountId={selectedEvent.account_id}
           onClose={() => setSelectedEvent(null)}
           onUpdated={handleEventUpdated}
         />
       )}
     </div>
   );
+}
+
+/**
+ * Refresh one account's calendars and the events of its visible calendars.
+ * One account failing must not stop the others, so callers fan this out with
+ * Promise.allSettled.
+ */
+async function syncAccountCalendars(accountId: string, start: Date, end: Date): Promise<void> {
+  const provider = await getCalendarProvider(accountId);
+
+  const remoteCalendars = await provider.listCalendars();
+  for (const cal of remoteCalendars) {
+    await upsertCalendar({
+      accountId,
+      provider: provider.type,
+      remoteId: cal.remoteId,
+      displayName: cal.displayName,
+      color: cal.color,
+      isPrimary: cal.isPrimary,
+    });
+  }
+
+  const localCalendars = (await getCalendarsForAccount(accountId)).filter(
+    (cal) => cal.is_visible === 1,
+  );
+
+  for (const calendar of localCalendars) {
+    try {
+      const apiEvents = await provider.fetchEvents(
+        calendar.remote_id,
+        start.toISOString(),
+        end.toISOString(),
+      );
+      for (const event of apiEvents) {
+        await upsertCalendarEventFromProvider(accountId, calendar.id, event);
+      }
+    } catch (err) {
+      // A single read-only or broken calendar should not blank the account.
+      console.warn(`Failed to fetch events for calendar ${calendar.display_name}:`, err);
+    }
+  }
 }
 
 async function upsertCalendarEventFromProvider(

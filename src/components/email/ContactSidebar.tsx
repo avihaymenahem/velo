@@ -10,6 +10,8 @@ import {
   type ContactStats, type DbContact, type ContactAttachment, type SameDomainContact,
 } from "@/services/db/contacts";
 import { isVipSender, addVipSender, removeVipSender } from "@/services/db/notificationVips";
+import { getSenderPriorityOverride, setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
+import { ALL_PRIORITIES, PRIORITY_LABELS, type ThreadPriority } from "@/services/db/threadPriorities";
 import { fetchAndCacheGravatarUrl } from "@/services/contacts/gravatar";
 import { useThreadStore } from "@/stores/threadStore";
 import { useComposerStore } from "@/stores/composerStore";
@@ -34,6 +36,7 @@ export function ContactSidebar({ email, name, accountId, onClose }: ContactSideb
   const [recentThreads, setRecentThreads] = useState<{ thread_id: string; subject: string | null; last_message_at: number | null }[]>([]);
   const [contact, setContact] = useState<DbContact | null>(null);
   const [isVip, setIsVip] = useState(false);
+  const [senderPriority, setSenderPriority] = useState<ThreadPriority | null>(null);
   const [notes, setNotes] = useState("");
   const [notesExpanded, setNotesExpanded] = useState(false);
   const [attachments, setAttachments] = useState<ContactAttachment[]>([]);
@@ -105,6 +108,9 @@ export function ContactSidebar({ email, name, accountId, onClose }: ContactSideb
     // Load VIP status
     isVipSender(accountId, email).then((v) => { if (!cancelled) setIsVip(v); });
 
+    // Load the sender-level default priority, if any
+    getSenderPriorityOverride(accountId, email).then((p) => { if (!cancelled) setSenderPriority(p); });
+
     // Load attachments from contact
     getAttachmentsFromContact(email).then((a) => { if (!cancelled) setAttachments(a); });
 
@@ -139,6 +145,12 @@ export function ContactSidebar({ email, name, accountId, onClose }: ContactSideb
       setIsVip(true);
     }
   }, [accountId, email, name, isVip]);
+
+  const handleSenderPriorityChange = useCallback(async (value: string) => {
+    const priority = value === "auto" ? null : (value as ThreadPriority);
+    setSenderPriority(priority);
+    await setSenderPriorityOverride(accountId, email, priority);
+  }, [accountId, email]);
 
   const handleNotesChange = useCallback((value: string) => {
     setNotes(value);
@@ -280,6 +292,23 @@ export function ContactSidebar({ email, name, accountId, onClose }: ContactSideb
           >
             <Star size={16} fill={isVip ? "currentColor" : "none"} />
           </button>
+        </div>
+
+        {/* Default priority for mail from this sender (auto-prioritization memory) */}
+        <div className="flex items-center justify-between gap-2 mb-4 px-1">
+          <span className="text-xs text-text-secondary">{t("Default priority for this sender")}</span>
+          <select
+            value={senderPriority ?? "auto"}
+            onChange={(e) => handleSenderPriorityChange(e.target.value)}
+            className="text-xs bg-bg-tertiary text-text-primary border border-border-primary rounded-md px-1.5 py-1 outline-none max-w-[55%]"
+          >
+            <option value="auto">{t("Auto (AI)")}</option>
+            {ALL_PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {t(PRIORITY_LABELS[p])}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Add / Edit Contact */}

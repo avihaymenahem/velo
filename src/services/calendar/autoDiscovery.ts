@@ -1,4 +1,14 @@
 import { t } from "@/i18n";
+import { davFetch } from "./davFetch";
+import { loginCalDavClient } from "./davLogin";
+
+/**
+ * Shared error message for CalDAV URLs that cannot be parsed even after
+ * normalization. Exported so components (save/create paths) render the exact
+ * same message as `testCalDavConnection`.
+ */
+export const INVALID_CALDAV_URL_MESSAGE =
+  "Invalid server address. Please enter the full URL, e.g. https://caldav.example.com";
 
 interface CalDavPreset {
   name: string;
@@ -39,6 +49,32 @@ const PRESETS: CalDavPreset[] = [
     authMethod: "basic",
   },
 ];
+
+/**
+ * NetEase Enterprise Mail (网易企业邮箱) serves CalDAV from region-specific
+ * hosts, and its mail domains are usually custom domains, so email-based
+ * preset matching cannot find them. Infer the CalDAV server from the
+ * account's IMAP host instead (mapping per official office.163.com help
+ * docs): 华北 imap.qiye.163.com → caldav.qiye.163.com,
+ * 华东 imaphz.qiye.163.com → caldavhz.qiye.163.com.
+ */
+const NETEASE_CALDAV_BY_IMAP_HOST: Record<string, string> = {
+  "imap.qiye.163.com": "https://caldav.qiye.163.com",
+  "imaphz.qiye.163.com": "https://caldavhz.qiye.163.com",
+};
+
+/**
+ * Suggest a CalDAV server URL based on the account's IMAP host. Returns null
+ * for unknown hosts.
+ */
+export function suggestCalDavUrlForImapHost(
+  imapHost: string | null | undefined,
+): string | null {
+  if (!imapHost) {
+    return null;
+  }
+  return NETEASE_CALDAV_BY_IMAP_HOST[imapHost.trim().toLowerCase()] ?? null;
+}
 
 export interface CalDavDiscoveryResult {
   providerName: string | null;
@@ -96,9 +132,9 @@ export async function discoverCalDavSettings(email: string): Promise<CalDavDisco
 
 async function tryWellKnownDiscovery(domain: string): Promise<string | null> {
   try {
-    const response = await fetch(`https://${domain}/.well-known/caldav`, {
+    const response = await davFetch(`https://${domain}/.well-known/caldav`, {
       method: "GET",
-      redirect: "manual",
+      maxRedirections: 0,
     });
 
     // RFC 6764: server should respond with 301/302 redirect to the CalDAV endpoint
@@ -125,7 +161,7 @@ async function tryWellKnownDiscovery(domain: string): Promise<string | null> {
 
 async function tryNextcloudDiscovery(domain: string): Promise<string | null> {
   try {
-    const response = await fetch(`https://${domain}/remote.php/dav/`, {
+    const response = await davFetch(`https://${domain}/remote.php/dav/`, {
       method: "OPTIONS",
     });
     if (response.ok || response.status === 401) {
@@ -139,6 +175,23 @@ async function tryNextcloudDiscovery(domain: string): Promise<string | null> {
 }
 
 /**
+ * Normalize a user-entered CalDAV server URL: trims whitespace and prepends
+ * `https://` when no http(s) scheme is present. Returns null when the result
+ * still cannot be parsed as a URL.
+ */
+export function normalizeCalDavUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    new URL(withScheme);
+    return withScheme;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Test CalDAV connection with given credentials.
  */
 export async function testCalDavConnection(
@@ -146,16 +199,25 @@ export async function testCalDavConnection(
   username: string,
   password: string,
 ): Promise<{ success: boolean; message: string; calendarCount?: number }> {
+  const serverUrl = normalizeCalDavUrl(url);
+  if (!serverUrl) {
+    return {
+      success: false,
+      message: t(INVALID_CALDAV_URL_MESSAGE),
+    };
+  }
+
   try {
     const { DAVClient } = await import("tsdav");
     const client = new DAVClient({
-      serverUrl: url,
+      serverUrl,
       credentials: { username, password },
       authMethod: "Basic",
       defaultAccountType: "caldav",
+      fetch: davFetch,
     });
 
-    await client.login();
+    await loginCalDavClient(client, { username, password }, serverUrl);
     const calendars = await client.fetchCalendars();
 
     return {

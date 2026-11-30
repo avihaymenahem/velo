@@ -7,6 +7,10 @@ import { useT } from "@/i18n";
 
 interface EventCreateModalProps {
   calendars?: DbCalendar[];
+  /** Calendar new events go to, when the user has picked one on the calendar page. */
+  defaultCalendarId?: string;
+  /** Account email per account id, to label calendars that share a name. */
+  accountEmails?: Map<string, string>;
   onClose: () => void;
   onCreate: (event: {
     summary: string;
@@ -18,7 +22,13 @@ interface EventCreateModalProps {
   }) => void;
 }
 
-export function EventCreateModal({ calendars, onClose, onCreate }: EventCreateModalProps) {
+export function EventCreateModal({
+  calendars,
+  defaultCalendarId,
+  accountEmails,
+  onClose,
+  onCreate,
+}: EventCreateModalProps) {
   const t = useT();
   const [summary, setSummary] = useState("");
   const [description, setDescription] = useState("");
@@ -26,7 +36,10 @@ export function EventCreateModal({ calendars, onClose, onCreate }: EventCreateMo
   const [startTime, setStartTime] = useState(getDefaultStart());
   const [endTime, setEndTime] = useState(getDefaultEnd());
   const [calendarId, setCalendarId] = useState<string>(
-    calendars?.find((c) => c.is_primary)?.id ?? calendars?.[0]?.id ?? "",
+    defaultCalendarId ??
+      calendars?.find((c) => c.is_primary)?.id ??
+      calendars?.[0]?.id ??
+      "",
   );
 
   const handleSubmit = useCallback((e: React.FormEvent) => {
@@ -62,11 +75,19 @@ export function EventCreateModal({ calendars, onClose, onCreate }: EventCreateMo
               onChange={(e) => setCalendarId(e.target.value)}
               className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
             >
-              {calendars.map((cal) => (
-                <option key={cal.id} value={cal.id}>
-                  {cal.display_name ?? t("Calendar")}
-                  {cal.is_primary ? t(" (Primary)") : ""}
-                </option>
+              {Array.from(groupByAccount(calendars)).map(([accountId, rows]) => (
+                <optgroup
+                  key={accountId}
+                  label={accountEmails?.get(accountId) ?? accountId.slice(0, 8)}
+                >
+                  {rows.map((cal) => (
+                    <option key={cal.id} value={cal.id}>
+                      {cal.display_name ?? t("Calendar")}
+                      {cal.is_primary ? t(" (Primary)") : ""}
+                      {cal.id === defaultCalendarId ? t(" · default") : ""}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -127,6 +148,16 @@ export function EventCreateModal({ calendars, onClose, onCreate }: EventCreateMo
       </form>
     </Modal>
   );
+}
+
+function groupByAccount(calendars: DbCalendar[]): Map<string, DbCalendar[]> {
+  const groups = new Map<string, DbCalendar[]>();
+  for (const calendar of calendars) {
+    const rows = groups.get(calendar.account_id);
+    if (rows) rows.push(calendar);
+    else groups.set(calendar.account_id, [calendar]);
+  }
+  return groups;
 }
 
 function getDefaultStart(): string {

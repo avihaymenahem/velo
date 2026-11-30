@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
-import { discoverCalDavSettings, testCalDavConnection } from "@/services/calendar/autoDiscovery";
+import { discoverCalDavSettings, testCalDavConnection, normalizeCalDavUrl, INVALID_CALDAV_URL_MESSAGE, suggestCalDavUrlForImapHost } from "@/services/calendar/autoDiscovery";
 import { updateAccountCalDav, type DbAccount } from "@/services/db/accounts";
 import { removeCalendarProvider } from "@/services/calendar/providerFactory";
 import { useT } from "@/i18n";
@@ -29,10 +29,17 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
       discoverCalDavSettings(account.email).then((result) => {
         if (result.caldavUrl) {
           setCaldavUrl(result.caldavUrl);
+          return;
+        }
+        // NetEase Enterprise Mail and similar providers use custom mail
+        // domains with region-specific CalDAV hosts — infer from the IMAP host.
+        const suggested = suggestCalDavUrlForImapHost(account.imap_host);
+        if (suggested) {
+          setCaldavUrl(suggested);
         }
       });
     }
-  }, [account.email, account.caldav_url, discovered]);
+  }, [account.email, account.caldav_url, account.imap_host, discovered]);
 
   const handleTest = useCallback(async () => {
     setTesting(true);
@@ -43,10 +50,15 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
   }, [caldavUrl, username, password]);
 
   const handleSave = useCallback(async () => {
+    const serverUrl = normalizeCalDavUrl(caldavUrl);
+    if (!serverUrl) {
+      setTestResult({ success: false, message: t(INVALID_CALDAV_URL_MESSAGE) });
+      return;
+    }
     setSaving(true);
     try {
       await updateAccountCalDav(account.id, {
-        caldavUrl,
+        caldavUrl: serverUrl,
         caldavUsername: username,
         caldavPassword: password,
         calendarProvider: "caldav",
@@ -58,7 +70,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
     } finally {
       setSaving(false);
     }
-  }, [account.id, caldavUrl, username, password, onSaved]);
+  }, [account.id, caldavUrl, username, password, onSaved, t]);
 
   const handleRemove = useCallback(async () => {
     setSaving(true);

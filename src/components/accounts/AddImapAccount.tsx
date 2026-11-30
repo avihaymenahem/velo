@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
@@ -13,7 +13,13 @@ import {
   KeyRound,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
-import { insertImapAccount, insertOAuthImapAccount } from "@/services/db/accounts";
+import {
+  getAllAccounts,
+  insertImapAccount,
+  insertOAuthImapAccount,
+  updateAccountShared,
+  type DbAccount,
+} from "@/services/db/accounts";
 import { useAccountStore } from "@/stores/accountStore";
 import {
   discoverSettings,
@@ -43,6 +49,7 @@ interface FormState {
   email: string;
   displayName: string;
   imapUsername: string;
+  isShared: boolean;
   imapHost: string;
   imapPort: number;
   imapSecurity: SecurityType;
@@ -68,6 +75,7 @@ const initialFormState: FormState = {
   email: "",
   displayName: "",
   imapUsername: "",
+  isShared: false,
   imapHost: "",
   imapPort: 993,
   imapSecurity: "ssl",
@@ -131,6 +139,14 @@ export function AddImapAccount({
   const [imapTest, setImapTest] = useState<TestStatus>({ state: "idle" });
   const [smtpTest, setSmtpTest] = useState<TestStatus>({ state: "idle" });
   const [saving, setSaving] = useState(false);
+  const [existingAccounts, setExistingAccounts] = useState<DbAccount[]>([]);
+  const [reuseSourceId, setReuseSourceId] = useState("");
+
+  useEffect(() => {
+    getAllAccounts()
+      .then((rows) => setExistingAccounts(rows.filter((row) => row.provider === "imap")))
+      .catch(() => setExistingAccounts([]));
+  }, []);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [discoveryApplied, setDiscoveryApplied] = useState(false);
   const [activePreset, setActivePreset] = useState<ProviderPreset | null>(null);
@@ -369,6 +385,24 @@ export function AddImapAccount({
     await Promise.all([testImapConnection(), testSmtpConnection()]);
   };
 
+  const handleReuseAccount = (accountId: string) => {
+    setReuseSourceId(accountId);
+    const source = existingAccounts.find((a) => a.id === accountId);
+    if (!source) return;
+    setForm((prev) => ({
+      ...prev,
+      imapHost: source.imap_host ?? prev.imapHost,
+      imapPort: source.imap_port ?? prev.imapPort,
+      imapSecurity: (source.imap_security as SecurityType) ?? prev.imapSecurity,
+      smtpHost: source.smtp_host ?? prev.smtpHost,
+      smtpPort: source.smtp_port ?? prev.smtpPort,
+      smtpSecurity: (source.smtp_security as SecurityType) ?? prev.smtpSecurity,
+      password: source.imap_password ?? prev.password,
+      acceptInvalidCerts: source.accept_invalid_certs === 1,
+    }));
+    if (currentStep === "basic" && !isOAuth) setCurrentStep("imap");
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSaveError(null);
@@ -415,7 +449,12 @@ export function AddImapAccount({
           password: form.samePassword ? form.password : form.password,
           imapUsername,
           acceptInvalidCerts: form.acceptInvalidCerts,
+          isShared: form.isShared,
         });
+      }
+
+      if (isOAuth && form.isShared) {
+        await updateAccountShared(accountId, true);
       }
 
       addAccount({
@@ -630,6 +669,21 @@ export function AddImapAccount({
 
       {renderAuthModeSelector()}
 
+      <label className="flex items-start gap-2 p-3 rounded-lg border border-border-primary bg-bg-secondary cursor-pointer">
+        <input
+          type="checkbox"
+          checked={form.isShared}
+          onChange={(e) => updateForm("isShared", e.target.checked)}
+          className="mt-0.5 accent-[var(--color-accent)]"
+        />
+        <span>
+          <span className="text-sm text-text-primary block">{t("This is a shared mailbox")}</span>
+          <span className="text-xs text-text-tertiary">
+            {t("For addresses like support@ or hr@ that several people read. It signs in as its own account and sits next to your other addresses from the same server.")}
+          </span>
+        </span>
+      </label>
+
       {isOAuth ? (
         renderOAuthSection()
       ) : (
@@ -722,6 +776,29 @@ export function AddImapAccount({
 
   const renderImapStep = () => (
     <div className="space-y-4">
+      {!isOAuth && existingAccounts.length > 0 && (
+        <div>
+          <label htmlFor="imap-reuse" className={labelClass}>
+            {t("Copy settings from an existing account")}
+          </label>
+          <select
+            id="imap-reuse"
+            value={reuseSourceId}
+            onChange={(e) => handleReuseAccount(e.target.value)}
+            className={inputClass}
+          >
+            <option value="">{t("Choose an account (optional)")}</option>
+            {existingAccounts.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.display_name || account.email}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-text-tertiary mt-1">
+            {t("Fills in both servers and the password saved for that account.")}
+          </p>
+        </div>
+      )}
       {isOAuth && (
         <p className="text-xs text-text-tertiary">
           {t("Server settings have been auto-configured for your provider. You can adjust them if needed.")}

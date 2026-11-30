@@ -1,4 +1,7 @@
 import { CalDAVProvider } from "./caldavProvider";
+import { davFetch } from "./davFetch";
+import { loginCalDavClient } from "./davLogin";
+import { createMockDbAccount } from "@/test/mocks/entities.mock";
 
 const MOCK_ICAL_DATA =
   "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-uid\r\nSUMMARY:Test Event\r\nDTSTART:20240101T100000Z\r\nDTEND:20240101T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
@@ -6,7 +9,6 @@ const MOCK_ICAL_DATA =
 const MOCK_ICAL_DATA_2 =
   "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-uid-2\r\nSUMMARY:Second Event\r\nDTSTART:20240102T140000Z\r\nDTEND:20240102T150000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
 
-const mockLogin = vi.fn().mockResolvedValue(undefined);
 const mockFetchCalendars = vi.fn();
 const mockFetchCalendarObjects = vi.fn();
 const mockCreateCalendarObject = vi.fn().mockResolvedValue(undefined);
@@ -15,7 +17,6 @@ const mockDeleteCalendarObject = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("tsdav", () => {
   const MockDAVClient = vi.fn(function (this: Record<string, unknown>) {
-    this.login = mockLogin;
     this.fetchCalendars = mockFetchCalendars;
     this.fetchCalendarObjects = mockFetchCalendarObjects;
     this.createCalendarObject = mockCreateCalendarObject;
@@ -33,6 +34,14 @@ vi.mock("@/services/db/accounts", () => ({
     caldav_username: "user@example.com",
     caldav_password: "secret",
   }),
+}));
+
+vi.mock("./davFetch", () => ({
+  davFetch: vi.fn(),
+}));
+
+vi.mock("./davLogin", () => ({
+  loginCalDavClient: vi.fn().mockResolvedValue(undefined),
 }));
 
 describe("CalDAVProvider", () => {
@@ -68,6 +77,35 @@ describe("CalDAVProvider", () => {
 
       expect(calendars[0]!.displayName).toBe("Calendar 1");
       expect(calendars[1]!.displayName).toBe("Calendar 2");
+    });
+  });
+
+  describe("getClient", () => {
+    it("normalizes a legacy bare-hostname caldav_url before constructing the client", async () => {
+      const { getAccount } = await import("@/services/db/accounts");
+      const { DAVClient } = await import("tsdav");
+      vi.mocked(getAccount).mockResolvedValueOnce(
+        createMockDbAccount({
+          caldav_url: "caldav.qiye.163.com",
+          caldav_username: "user@example.com",
+          caldav_password: "secret",
+        }),
+      );
+      mockFetchCalendars.mockResolvedValue([]);
+
+      await provider.listCalendars();
+
+      expect(DAVClient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serverUrl: "https://caldav.qiye.163.com",
+          fetch: davFetch,
+        }),
+      );
+      expect(loginCalDavClient).toHaveBeenCalledWith(
+        expect.anything(),
+        { username: "user@example.com", password: "secret" },
+        "https://caldav.qiye.163.com",
+      );
     });
   });
 
@@ -247,7 +285,7 @@ describe("CalDAVProvider", () => {
     });
 
     it("resets client and returns error message on failure", async () => {
-      mockLogin.mockRejectedValueOnce(new Error("Authentication failed"));
+      vi.mocked(loginCalDavClient).mockRejectedValueOnce(new Error("Authentication failed"));
       // Need a fresh provider so getClient() will attempt login again
       const freshProvider = new CalDAVProvider("acc-1");
 
@@ -259,15 +297,14 @@ describe("CalDAVProvider", () => {
       });
 
       // Verify client was reset by confirming a second call attempts login again
-      mockLogin.mockResolvedValueOnce(undefined);
       mockFetchCalendars.mockResolvedValue([]);
       const retryResult = await freshProvider.testConnection();
       expect(retryResult.success).toBe(true);
-      expect(mockLogin).toHaveBeenCalledTimes(2); // initial fail + retry after client reset
+      expect(loginCalDavClient).toHaveBeenCalledTimes(2); // initial fail + retry after client reset
     });
 
     it("handles non-Error thrown values gracefully", async () => {
-      mockLogin.mockRejectedValueOnce("some string error");
+      vi.mocked(loginCalDavClient).mockRejectedValueOnce("some string error");
       const freshProvider = new CalDAVProvider("acc-1");
 
       const result = await freshProvider.testConnection();

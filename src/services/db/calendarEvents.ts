@@ -96,6 +96,35 @@ export async function getCalendarEventsInRangeMulti(
   );
 }
 
+/**
+ * Events of every visible calendar across all accounts, in one range.
+ * Used by the merged calendar view; the per-account query stays for callers
+ * that still scope to a single account.
+ */
+export async function getCalendarEventsAcrossAccounts(
+  calendarIds: string[],
+  startTime: number,
+  endTime: number,
+): Promise<DbCalendarEvent[]> {
+  const db = await getDb();
+  if (calendarIds.length === 0) {
+    return db.select<DbCalendarEvent[]>(
+      `SELECT * FROM calendar_events
+       WHERE start_time < $2 AND end_time > $1
+       ORDER BY start_time ASC`,
+      [startTime, endTime],
+    );
+  }
+  const placeholders = calendarIds.map((_, i) => `$${i + 3}`).join(", ");
+  return db.select<DbCalendarEvent[]>(
+    `SELECT * FROM calendar_events
+     WHERE start_time < $2 AND end_time > $1
+       AND (calendar_id IN (${placeholders}) OR calendar_id IS NULL)
+     ORDER BY start_time ASC`,
+    [startTime, endTime, ...calendarIds],
+  );
+}
+
 export async function deleteEventsForCalendar(calendarId: string): Promise<void> {
   const db = await getDb();
   await db.execute("DELETE FROM calendar_events WHERE calendar_id = $1", [calendarId]);

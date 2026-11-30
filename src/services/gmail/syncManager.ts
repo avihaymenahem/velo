@@ -60,8 +60,10 @@ async function syncGmailAccount(accountId: string): Promise<void> {
     throw new Error("Account not found");
   }
 
+  // Per-account range wins; a null value follows the global window.
   const syncPeriodStr = await getSetting("sync_period_days");
-  const syncDays = parseInt(syncPeriodStr ?? "90", 10) || 90;
+  const globalSyncDays = parseInt(syncPeriodStr ?? "90", 10) || 90;
+  const syncDays = account.sync_period_days ?? globalSyncDays;
 
   if (account.history_id) {
     // Delta sync
@@ -103,8 +105,10 @@ async function syncImapAccount(accountId: string): Promise<void> {
     await ensureFreshToken(account);
   }
 
+  // Per-account range wins; a null value follows the global window.
   const syncPeriodStr = await getSetting("sync_period_days");
-  const syncDays = parseInt(syncPeriodStr ?? "90", 10) || 90;
+  const globalSyncDays = parseInt(syncPeriodStr ?? "90", 10) || 90;
+  const syncDays = account.sync_period_days ?? globalSyncDays;
 
   if (account.history_id) {
     // Delta sync — IMAP uses folder-level UID tracking

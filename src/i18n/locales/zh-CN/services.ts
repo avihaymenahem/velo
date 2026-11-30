@@ -42,4 +42,6 @@ export const services: Record<string, string> = {
   "Connected — found 1 calendar": "已连接 — 找到 1 个日历",
   "Connected — found {count} calendars": "已连接 — 找到 {count} 个日历",
   "Connection failed": "连接失败",
+  "Invalid server address. Please enter the full URL, e.g. https://caldav.example.com":
+    "服务器地址无效，请填写完整 URL，例如 https://caldav.example.com",
 };

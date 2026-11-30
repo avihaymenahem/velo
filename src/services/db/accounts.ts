@@ -34,6 +34,8 @@ export interface DbAccount {
   caldav_home_url: string | null;
   calendar_provider: string | null;
   accept_invalid_certs: number;
+  is_shared: number;
+  sync_period_days: number | null;
 }
 
 async function decryptAccountTokens(account: DbAccount): Promise<DbAccount> {
@@ -177,7 +179,108 @@ export async function updateAccountAllTokens(
 
 export async function deleteAccount(id: string): Promise<void> {
   const db = await getDb();
+  // Foreign keys are not enforced on this connection, so clean up the rows
+  // that belong to the account explicitly. Without this, merged multi-account
+  // calendars would keep showing events of a removed account.
+  await db.execute("DELETE FROM calendar_events WHERE account_id = $1", [id]);
+  await db.execute("DELETE FROM calendars WHERE account_id = $1", [id]);
+  await db.execute("DELETE FROM send_as_aliases WHERE account_id = $1", [id]);
   await db.execute("DELETE FROM accounts WHERE id = $1", [id]);
+}
+
+export async function updateAccountProfile(
+  id: string,
+  fields: { displayName: string | null },
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "UPDATE accounts SET display_name = $1, updated_at = unixepoch() WHERE id = $2",
+    [fields.displayName, id],
+  );
+}
+
+export async function updateAccountShared(
+  id: string,
+  isShared: boolean,
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "UPDATE accounts SET is_shared = $1, updated_at = unixepoch() WHERE id = $2",
+    [isShared ? 1 : 0, id],
+  );
+}
+
+/**
+ * Per-account sync window. `null` means "use the global sync_period_days
+ * setting".
+ */
+export async function updateAccountSyncRange(
+  id: string,
+  days: number | null,
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "UPDATE accounts SET sync_period_days = $1, updated_at = unixepoch() WHERE id = $2",
+    [days, id],
+  );
+}
+
+export async function updateAccountImap(
+  id: string,
+  fields: {
+    imapHost: string;
+    imapPort: number;
+    imapSecurity: string;
+    smtpHost: string;
+    smtpPort: number;
+    smtpSecurity: string;
+    imapUsername: string | null;
+    // Undefined keeps the stored password; an empty string is treated the
+    // same way by the caller.
+    password?: string | null;
+    acceptInvalidCerts?: boolean;
+  },
+): Promise<void> {
+  const db = await getDb();
+  if (fields.password) {
+    const encPassword = await encryptValue(fields.password);
+    await db.execute(
+      `UPDATE accounts SET imap_host = $1, imap_port = $2, imap_security = $3,
+         smtp_host = $4, smtp_port = $5, smtp_security = $6, imap_username = $7,
+         imap_password = $8, accept_invalid_certs = $9, updated_at = unixepoch()
+       WHERE id = $10`,
+      [
+        fields.imapHost,
+        fields.imapPort,
+        fields.imapSecurity,
+        fields.smtpHost,
+        fields.smtpPort,
+        fields.smtpSecurity,
+        fields.imapUsername,
+        encPassword,
+        fields.acceptInvalidCerts ? 1 : 0,
+        id,
+      ],
+    );
+    return;
+  }
+  await db.execute(
+    `UPDATE accounts SET imap_host = $1, imap_port = $2, imap_security = $3,
+       smtp_host = $4, smtp_port = $5, smtp_security = $6, imap_username = $7,
+       accept_invalid_certs = $8, updated_at = unixepoch()
+     WHERE id = $9`,
+    [
+      fields.imapHost,
+      fields.imapPort,
+      fields.imapSecurity,
+      fields.smtpHost,
+      fields.smtpPort,
+      fields.smtpSecurity,
+      fields.imapUsername,
+      fields.acceptInvalidCerts ? 1 : 0,
+      id,
+    ],
+  );
 }
 
 export async function insertImapAccount(account: {
@@ -195,12 +298,13 @@ export async function insertImapAccount(account: {
   password: string;
   imapUsername?: string | null;
   acceptInvalidCerts?: boolean;
+  isShared?: boolean;
 }): Promise<void> {
   const db = await getDb();
   const encPassword = await encryptValue(account.password);
   await db.execute(
-    `INSERT INTO accounts (id, email, display_name, avatar_url, access_token, refresh_token, provider, imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, auth_method, imap_password, imap_username, accept_invalid_certs)
-     VALUES ($1, $2, $3, $4, NULL, NULL, 'imap', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    `INSERT INTO accounts (id, email, display_name, avatar_url, access_token, refresh_token, provider, imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, auth_method, imap_password, imap_username, accept_invalid_certs, is_shared)
+     VALUES ($1, $2, $3, $4, NULL, NULL, 'imap', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       account.id,
       account.email,
@@ -216,6 +320,7 @@ export async function insertImapAccount(account: {
       encPassword,
       account.imapUsername || null,
       account.acceptInvalidCerts ? 1 : 0,
+      account.isShared ? 1 : 0,
     ],
   );
 }

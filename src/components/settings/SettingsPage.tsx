@@ -6,9 +6,8 @@ import { navigateToLabel, navigateToSettings } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSetting, setSetting, getSecureSetting, setSecureSetting } from "@/services/db/settings";
 import { PROVIDER_MODELS } from "@/services/ai/types";
-import { deleteAccount } from "@/services/db/accounts";
-import { removeClient, reauthorizeAccount } from "@/services/gmail/tokenManager";
-import { triggerSync, forceFullSync, resyncAccount } from "@/services/gmail/syncManager";
+import { getAllAccounts } from "@/services/db/accounts";
+import { triggerSync, forceFullSync } from "@/services/gmail/syncManager";
 import {
   registerComposeShortcut,
   getCurrentShortcut,
@@ -51,12 +50,7 @@ import { AiPrivacySettings } from "./AiPrivacySettings";
 import { SHORTCUTS, getDefaultKeyMap } from "@/constants/shortcuts";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { COLOR_THEMES } from "@/constants/themes";
-import {
-  getAliasesForAccount,
-  setDefaultAlias,
-  mapDbAlias,
-  type SendAsAlias,
-} from "@/services/db/sendAsAliases";
+import { AccountsSettingsSection } from "./accounts/AccountsSettingsSection";
 import { ALL_NAV_ITEMS } from "@/components/layout/Sidebar";
 import type { SidebarNavItem } from "@/stores/uiStore";
 import { Button } from "@/components/ui/Button";
@@ -101,9 +95,9 @@ export function SettingsPage() {
   const reduceMotion = useUIStore((s) => s.reduceMotion);
   const setReduceMotion = useUIStore((s) => s.setReduceMotion);
   const accounts = useAccountStore((s) => s.accounts);
+  const setAccounts = useAccountStore((s) => s.setAccounts);
   const isImapActiveAccount =
     accounts.find((a) => a.isActive)?.provider === "imap";
-  const removeAccountFromStore = useAccountStore((s) => s.removeAccount);
   const { tab } = useParams({ strict: false }) as { tab?: string };
   const activeTab = (tab && tabs.some((t) => t.id === tab) ? tab : "general") as SettingsTab;
   const setActiveTab = (t: SettingsTab) => navigateToSettings(t);
@@ -163,8 +157,6 @@ export function SettingsPage() {
   const [proxyUrl, setProxyUrl] = useState("");
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; latencyMs?: number; error?: string } | null>(null);
-  const [reauthStatus, setReauthStatus] = useState<Record<string, "idle" | "authorizing" | "done" | "error">>({});
-  const [resyncStatus, setResyncStatus] = useState<Record<string, "idle" | "syncing" | "done" | "error">>({});
   const [autoArchiveCategories, setAutoArchiveCategories] = useState<Set<string>>(() => new Set());
   const [smartNotifications, setSmartNotifications] = useState(true);
   const [notifyCategories, setNotifyCategories] = useState<Set<string>>(() => new Set(["Primary"]));
@@ -444,54 +436,23 @@ export function SettingsPage() {
     }
   }, [autostartEnabled]);
 
-  const handleRemoveAccount = useCallback(
-    async (accountId: string) => {
-      removeClient(accountId);
-      await deleteAccount(accountId);
-      removeAccountFromStore(accountId);
-    },
-    [removeAccountFromStore],
-  );
-
-  const handleReauthorizeAccount = useCallback(
-    async (accountId: string, email: string) => {
-      setReauthStatus((prev) => ({ ...prev, [accountId]: "authorizing" }));
-      try {
-        await reauthorizeAccount(accountId, email);
-        setReauthStatus((prev) => ({ ...prev, [accountId]: "done" }));
-        setTimeout(() => {
-          setReauthStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      } catch (err) {
-        console.error("Re-authorization failed:", err);
-        setReauthStatus((prev) => ({ ...prev, [accountId]: "error" }));
-        setTimeout(() => {
-          setReauthStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      }
-    },
-    [],
-  );
-
-  const handleResyncAccount = useCallback(
-    async (accountId: string) => {
-      setResyncStatus((prev) => ({ ...prev, [accountId]: "syncing" }));
-      try {
-        await resyncAccount(accountId);
-        setResyncStatus((prev) => ({ ...prev, [accountId]: "done" }));
-        setTimeout(() => {
-          setResyncStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      } catch (err) {
-        console.error("Resync failed:", err);
-        setResyncStatus((prev) => ({ ...prev, [accountId]: "error" }));
-        setTimeout(() => {
-          setResyncStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      }
-    },
-    [],
-  );
+  // Keep the sidebar (which reads the account store) in step with the names
+  // and accounts edited on this page.
+  const handleAccountsChanged = useCallback(async () => {
+    const rows = await getAllAccounts();
+    const activeId = useAccountStore.getState().activeAccountId;
+    setAccounts(
+      rows.map((a) => ({
+        id: a.id,
+        email: a.email,
+        displayName: a.display_name,
+        avatarUrl: a.avatar_url,
+        isActive: a.id === activeId,
+        provider: a.provider,
+      })),
+      activeId,
+    );
+  }, [setAccounts]);
 
   const activeTabDef = tabs.find((t) => t.id === activeTab);
 
@@ -1093,99 +1054,11 @@ export function SettingsPage() {
               {activeTab === "accounts" && (
                 <>
                   <Section title={t("Mail Accounts")}>
-                    {accounts.filter((a) => a.provider !== "caldav").length === 0 ? (
-                      <p className="text-sm text-text-tertiary">
-                        {t("No mail accounts connected")}
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {accounts.filter((a) => a.provider !== "caldav").map((account) => {
-                          const providerLabel = account.provider === "imap" ? "IMAP" : "Gmail";
-                          return (
-                            <div
-                              key={account.id}
-                              className="flex items-center justify-between py-2.5 px-4 bg-bg-secondary rounded-lg"
-                            >
-                              <div>
-                                <div className="text-sm font-medium text-text-primary flex items-center gap-2">
-                                  {account.displayName ?? account.email}
-                                  <span className="text-[0.6rem] font-medium px-1.5 py-0.5 rounded-full bg-bg-tertiary text-text-tertiary">
-                                    {providerLabel}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-text-tertiary">
-                                  {account.email}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-3">
-                                <button
-                                  onClick={() => handleReauthorizeAccount(account.id, account.email)}
-                                  disabled={reauthStatus[account.id] === "authorizing"}
-                                  className="text-xs text-accent hover:text-accent-hover transition-colors disabled:opacity-50"
-                                >
-                                  {reauthStatus[account.id] === "authorizing" && t("Waiting...")}
-                                  {reauthStatus[account.id] === "done" && t("Done!")}
-                                  {reauthStatus[account.id] === "error" && t("Failed")}
-                                  {(!reauthStatus[account.id] || reauthStatus[account.id] === "idle") && t("Re-authorize")}
-                                </button>
-                                <button
-                                  onClick={() => handleResyncAccount(account.id)}
-                                  disabled={resyncStatus[account.id] === "syncing"}
-                                  className="text-xs text-accent hover:text-accent-hover transition-colors disabled:opacity-50"
-                                >
-                                  {resyncStatus[account.id] === "syncing" && t("Resyncing...")}
-                                  {resyncStatus[account.id] === "done" && t("Done!")}
-                                  {resyncStatus[account.id] === "error" && t("Failed")}
-                                  {(!resyncStatus[account.id] || resyncStatus[account.id] === "idle") && t("Resync")}
-                                </button>
-                                <button
-                                  onClick={() => handleRemoveAccount(account.id)}
-                                  className="text-xs text-danger hover:text-danger/80 transition-colors"
-                                >
-                                  {t("Remove")}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <p className="text-xs text-text-tertiary mb-3">
+                      {t("Pick an account to edit its name, send-as identities, calendar and server settings. A shared mailbox is just another account: add it with the same server and password.")}
+                    </p>
+                    <AccountsSettingsSection onAccountChanged={handleAccountsChanged} />
                   </Section>
-
-                  {accounts.some((a) => a.provider === "caldav") && (
-                    <Section title={t("Calendar Accounts")}>
-                      <div className="space-y-2">
-                        {accounts.filter((a) => a.provider === "caldav").map((account) => (
-                          <div
-                            key={account.id}
-                            className="flex items-center justify-between py-2.5 px-4 bg-bg-secondary rounded-lg"
-                          >
-                            <div>
-                              <div className="text-sm font-medium text-text-primary flex items-center gap-2">
-                                {account.displayName ?? account.email}
-                                <span className="text-[0.6rem] font-medium px-1.5 py-0.5 rounded-full bg-accent/10 text-accent">
-                                  CalDAV
-                                </span>
-                              </div>
-                              <div className="text-xs text-text-tertiary">
-                                {account.email}
-                              </div>
-                            </div>
-                            <button
-                              onClick={() => handleRemoveAccount(account.id)}
-                              className="text-xs text-danger hover:text-danger/80 transition-colors"
-                            >
-                              {t("Remove")}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </Section>
-                  )}
-
-                  <SendAsAliasesSection />
-
-                  <ImapCalDavSection />
 
                   <Section title={t("Google API")}>
                     <div className="space-y-3">
@@ -1945,92 +1818,6 @@ export function SettingsPage() {
   );
 }
 
-function SendAsAliasesSection() {
-  const accounts = useAccountStore((s) => s.accounts);
-  const [aliases, setAliases] = useState<SendAsAlias[]>([]);
-  const t = useT();
-
-  useEffect(() => {
-    const activeAccount = accounts.find((a) => a.isActive);
-    if (!activeAccount) return;
-    let cancelled = false;
-    getAliasesForAccount(activeAccount.id).then((dbAliases) => {
-      if (cancelled) return;
-      setAliases(dbAliases.map(mapDbAlias));
-    });
-    return () => { cancelled = true; };
-  }, [accounts]);
-
-  const activeAccount = accounts.find((a) => a.isActive);
-
-  const handleSetDefault = async (alias: SendAsAlias) => {
-    if (!activeAccount) return;
-    await setDefaultAlias(activeAccount.id, alias.id);
-    setAliases((prev) =>
-      prev.map((a) => ({
-        ...a,
-        isDefault: a.id === alias.id,
-      })),
-    );
-  };
-
-  return (
-    <Section title={t("Send-As Aliases")}>
-      <p className="text-xs text-text-tertiary mb-3">
-        {t("These aliases are synced from your Gmail settings. You can select which alias to use as the default sender.")}
-      </p>
-      {aliases.length === 0 ? (
-        <p className="text-sm text-text-tertiary">
-          {t("No aliases found. Aliases are fetched from Gmail on startup.")}
-        </p>
-      ) : (
-        <div className="space-y-2">
-          {aliases.map((alias) => (
-            <div
-              key={alias.id}
-              className="flex items-center justify-between py-2.5 px-4 bg-bg-secondary rounded-lg"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <Mail size={15} className="text-text-tertiary shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-text-primary truncate">
-                    {alias.displayName ? `${alias.displayName} <${alias.email}>` : alias.email}
-                  </div>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    {alias.isPrimary && (
-                      <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 py-0.5 rounded-full">
-                        {t("Primary")}
-                      </span>
-                    )}
-                    {alias.isDefault && (
-                      <span className="text-[0.625rem] bg-success/15 text-success px-1.5 py-0.5 rounded-full">
-                        {t("Default")}
-                      </span>
-                    )}
-                    {alias.verificationStatus !== "accepted" && (
-                      <span className="text-[0.625rem] bg-warning/15 text-warning px-1.5 py-0.5 rounded-full">
-                        {alias.verificationStatus}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              {!alias.isDefault && (
-                <button
-                  onClick={() => handleSetDefault(alias)}
-                  className="text-xs text-accent hover:text-accent-hover transition-colors shrink-0 ml-3"
-                >
-                  {t("Set as default")}
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </Section>
-  );
-}
-
 function SyncOfflineSection() {
   const [pendingCount, setPendingCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
@@ -2530,49 +2317,6 @@ function ShortcutsTab() {
       ))}
     </>
   );
-}
-
-function ImapCalDavSection() {
-  const accounts = useAccountStore((s) => s.accounts);
-  const activeAccountId = useAccountStore((s) => s.activeAccountId);
-  const [account, setAccount] = useState<import("@/services/db/accounts").DbAccount | null>(null);
-  const t = useT();
-
-  useEffect(() => {
-    if (!activeAccountId) return;
-    import("@/services/db/accounts").then(({ getAccount }) => {
-      getAccount(activeAccountId).then(setAccount);
-    });
-  }, [activeAccountId]);
-
-  const activeUiAccount = accounts.find((a) => a.id === activeAccountId);
-  const isImap = activeUiAccount?.provider === "imap";
-
-  if (!isImap || !account) return null;
-
-  return (
-    <Section title={t("Calendar (CalDAV)")}>
-      <CalDavSettingsInline account={account} onSaved={() => {
-        // Reload account
-        import("@/services/db/accounts").then(({ getAccount }) => {
-          getAccount(account.id).then(setAccount);
-        });
-      }} />
-    </Section>
-  );
-}
-
-function CalDavSettingsInline({ account, onSaved }: { account: import("@/services/db/accounts").DbAccount; onSaved: () => void }) {
-  const [CalDav, setCalDav] = useState<typeof import("@/components/settings/CalDavSettings").CalDavSettings | null>(null);
-  const t = useT();
-
-  useEffect(() => {
-    import("@/components/settings/CalDavSettings").then((m) => setCalDav(() => m.CalDavSettings));
-  }, []);
-
-  if (!CalDav) return <div className="text-xs text-text-tertiary">{t("Loading...")}</div>;
-
-  return <CalDav account={account} onSaved={onSaved} />;
 }
 
 function SidebarNavEditor() {

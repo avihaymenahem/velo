@@ -1,6 +1,6 @@
-import { getDb } from "./connection";
+import { getDb, withTransaction } from "./connection";
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   {
     version: 1,
     description: "Initial schema",
@@ -843,20 +843,113 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_ai_audit_log_created ON ai_audit_log(created_at);
     `,
   },
+  {
+    version: 28,
+    description: "Per-account profiles: shared mailbox flag, sync range, alias source",
+    sql: `
+      -- Shared mailboxes (support@, hr@) are separate accounts but are grouped
+      -- with their domain siblings in the account switcher.
+      ALTER TABLE accounts ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0;
+
+      -- Per-account sync window. NULL falls back to the global
+      -- sync_period_days setting.
+      ALTER TABLE accounts ADD COLUMN sync_period_days INTEGER;
+
+      -- Where a send-as alias came from. Gmail sync only manages rows with
+      -- source = 'gmail' (hand-added IMAP identities are never overwritten).
+      ALTER TABLE send_as_aliases ADD COLUMN source TEXT NOT NULL DEFAULT 'gmail';
+      ALTER TABLE send_as_aliases ADD COLUMN verification_error TEXT;
+
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('default_calendar_id', '');
+    `,
+  },
+  {
+    version: 29,
+    description: "Per-sender priority overrides for auto-prioritization",
+    sql: `
+      -- User-taught default priority per sender ("all mail from this address
+      -- is fyi"). Checked before every other rule, including VIP.
+      CREATE TABLE IF NOT EXISTS sender_priority_overrides (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        email_address TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        UNIQUE(account_id, email_address)
+      );
+    `,
+  },
 ];
 
 /**
- * Split a SQL string into individual statements, correctly handling
- * BEGIN...END blocks (e.g. inside CREATE TRIGGER) that contain semicolons.
+ * Split a SQL string into individual statements, correctly handling:
+ * - `--` line comments and slash-star block comments — semicolons inside a
+ *   comment never split, and BEGIN/END words inside one are not counted
+ * - quoted strings and identifiers (single/double/backtick-quoted) — a `;`
+ *   inside quotes never splits
+ * - BEGIN...END blocks (e.g. inside CREATE TRIGGER) that contain semicolons
+ *
+ * The comment handling is not cosmetic: a migration comment like
+ * `-- source = 'gmail'; hand-added ...` used to be cut at the `;`, and the
+ * comment's tail was executed as its own statement ("near \"hand\": syntax
+ * error"), which aborted the whole migration run.
  */
-function splitStatements(sql: string): string[] {
+export function splitStatements(sql: string): string[] {
   const statements: string[] = [];
   let current = "";
-  let depth = 0;
+  let depth = 0; // BEGIN...END nesting inside trigger bodies
+  let inLineComment = false;
+  let inBlockComment = false;
+  let quote: "'" | '"' | "`" | null = null;
   const upper = sql.toUpperCase();
 
   for (let i = 0; i < sql.length; i++) {
-    // Check for BEGIN keyword at word boundary
+    const ch = sql[i]!;
+    const next = i + 1 < sql.length ? sql[i + 1] : undefined;
+
+    // Inside a `--` comment: everything up to the newline belongs to it.
+    if (inLineComment) {
+      current += ch;
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+
+    // Inside a /* */ comment: watch for the closing delimiter.
+    if (inBlockComment) {
+      current += ch;
+      if (ch === "*" && next === "/") {
+        current += next;
+        i++;
+        inBlockComment = false;
+      }
+      continue;
+    }
+
+    // Inside a quoted string/identifier: `;` here is data, not a separator.
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      current += ch;
+      inLineComment = true;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      current += ch;
+      inBlockComment = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      current += ch;
+      quote = ch;
+      continue;
+    }
+
+    // BEGIN keyword at word boundary (outside comments and strings)
     if (
       upper.startsWith("BEGIN", i) &&
       (i === 0 || /\W/.test(sql[i - 1]!)) &&
@@ -865,7 +958,7 @@ function splitStatements(sql: string): string[] {
       depth++;
     }
 
-    // Check for END keyword at word boundary
+    // END keyword at word boundary
     if (
       upper.startsWith("END", i) &&
       (i === 0 || /\W/.test(sql[i - 1]!)) &&
@@ -875,12 +968,12 @@ function splitStatements(sql: string): string[] {
       depth--;
     }
 
-    if (sql[i] === ";" && depth === 0) {
+    if (ch === ";" && depth === 0) {
       const trimmed = current.trim();
       if (trimmed.length > 0) statements.push(trimmed);
       current = "";
     } else {
-      current += sql[i];
+      current += ch;
     }
   }
 
@@ -932,12 +1025,19 @@ export async function runMigrations(): Promise<void> {
     // Split SQL into individual statements, respecting BEGIN...END blocks
     const statements = splitStatements(migration.sql);
 
-    // Use a transaction so migrations are all-or-nothing
-    await db.execute("BEGIN");
-    try {
+    // Run each migration as one all-or-nothing transaction, pinned on the
+    // single writer connection via `withTransaction`. A raw
+    // `db.execute("BEGIN")` leaves the transaction open on a *pooled*
+    // connection: the next caller that grabs the same writer (StrictMode
+    // double-init, Vite HMR remount, or another window's runMigrations —
+    // ThreadWindow/ComposerWindow both call it) fails with "cannot start a
+    // transaction within a transaction" and the two runs roll each other
+    // back, leaving the schema silently stuck at an old version. The pinned
+    // BEGIN IMMEDIATE + JS queue serializes concurrent runs safely.
+    await withTransaction(async (tx) => {
       for (const statement of statements) {
         try {
-          await db.execute(statement);
+          await tx.execute(statement);
         } catch (err) {
           // Tolerate "duplicate column" errors from ALTER TABLE ADD COLUMN
           // in case a migration was partially applied previously
@@ -950,15 +1050,11 @@ export async function runMigrations(): Promise<void> {
         }
       }
 
-      await db.execute(
+      await tx.execute(
         "INSERT OR IGNORE INTO _migrations (version, description) VALUES ($1, $2)",
         [migration.version, migration.description],
       );
-      await db.execute("COMMIT");
-    } catch (err) {
-      await db.execute("ROLLBACK").catch(() => {});
-      throw err;
-    }
+    });
   }
 
   console.log("All migrations applied.");

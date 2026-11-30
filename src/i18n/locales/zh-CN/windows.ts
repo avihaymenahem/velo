@@ -6,6 +6,9 @@
 export const windows: Record<string, string> = {
   // App root — initial loading & sync status bar
   "Loading your inbox...": "正在加载收件箱...",
+  "Database initialization failed": "数据库初始化失败",
+  "Restart the app and try again. If the problem persists, your database may need repair.":
+    "请重启应用后重试。若问题持续存在，数据库可能需要修复。",
   "Syncing...": "正在同步...",
   "Syncing: {current}/{total} messages": "正在同步：{current}/{total} 封邮件",
   "Syncing messages...": "正在同步邮件...",

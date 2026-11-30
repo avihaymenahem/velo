@@ -228,11 +228,20 @@ interface JetThreadInput {
   subject: string;
   snippet: string;
   fromAddress: string;
+  /**
+   * Reply-history signal for prioritization: true = the user has sent mail to
+   * this sender before, false = never. Undefined = unknown.
+   */
+  repliedBefore?: boolean;
 }
 
 function formatJetState(thread: JetThreadInput): string {
   const snippet = (thread.snippet ?? "").slice(0, JET_STATE_SNIPPET_CHARS);
-  return `From: ${thread.fromAddress || "unknown"}\nSubject: ${thread.subject || "(no subject)"}\n\n${snippet}`;
+  const base = `From: ${thread.fromAddress || "unknown"}\nSubject: ${thread.subject || "(no subject)"}\n\n${snippet}`;
+  if (thread.repliedBefore === false) {
+    return `${base}\n\nThe user has never replied to this sender's emails.`;
+  }
+  return base;
 }
 
 const JET_CATEGORY_QUESTION: DecisionQuestion = {
@@ -254,8 +263,9 @@ const JET_PRIORITY_QUESTION: DecisionQuestion = {
   criteria: {
     urgent:
       "Must be handled today: a direct question awaiting the user's reply, a deadline today or tomorrow, a time-sensitive request, a meeting change today, or an account/security alert",
-    action: "Needs a reply or action within a few days, but not time-critical today",
-    fyi: "Useful to know but needs no reply: status updates, confirmations, announcements",
+    action:
+      "Needs a reply or action from this specific user within a few days — the sender asks the user a question or assigns the user a task, and it is not time-critical today",
+    fyi: "Useful to know but needs no reply: recurring reports or digests, status updates, confirmations, announcements, or broadcast mail not addressed to the user personally",
     low: "Can be skipped: marketing, newsletters, automated notifications, mass mail with no action",
   },
 };
@@ -371,11 +381,15 @@ async function prioritizeThreadsWithLlm(
 ): Promise<Map<string, { priority: string; reason: string | null }>> {
   // Metadata lines are always sent (even at L0); the full lines below carry
   // the snippets and are dropped or redacted per the feature's data level.
+  // Reply history is metadata too — a strong broadcast-sender signal.
+  const repliedTag = (t: JetThreadInput) =>
+    t.repliedBefore === undefined ? "" : ` | Replied:${t.repliedBefore ? "yes" : "no"}`;
   const metaLines = threads.map(
-    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}</email_content>`,
+    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}${repliedTag(t)}</email_content>`,
   );
   const fullLines = threads.map(
-    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`,
+    (t) =>
+      `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}${repliedTag(t)} | ${t.snippet}</email_content>`,
   );
 
   const validThreadIds = new Set(threads.map((t) => t.id));

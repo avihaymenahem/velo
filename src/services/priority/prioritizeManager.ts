@@ -11,6 +11,8 @@ import {
 import type { ThreadPriority } from "@/services/db/threadPriorities";
 import { getCategoriesForThreads } from "@/services/db/threadCategories";
 import { getVipSenders } from "@/services/db/notificationVips";
+import { getSenderPriorityOverrides } from "@/services/db/senderPriorityOverrides";
+import { getSenderReplyStatsBatch } from "@/services/db/senderReplyStats";
 import { getAllContacts } from "@/services/db/contacts";
 import { prioritizeByRules } from "./priorityRules";
 
@@ -21,6 +23,9 @@ const FREQUENT_CONTACT_COUNT = 20;
  * Assign a processing priority (urgent/action/fyi/low) to INBOX threads that
  * don't have one yet. Rules run first with zero AI calls; only threads no
  * rule covers are sent to the AI batch. Manual overrides are never touched.
+ *
+ * Rule order: user-taught sender overrides first (they beat VIP), then the
+ * zero-AI fast path, then the AI batch with reply-history context.
  */
 export async function prioritizeNewThreads(accountId: string): Promise<void> {
   try {
@@ -31,23 +36,40 @@ export async function prioritizeNewThreads(accountId: string): Promise<void> {
     if (threads.length === 0) return;
 
     // Gather context for the rule fast path
-    const [vipSenders, contacts, categories] = await Promise.all([
+    const [vipSenders, contacts, categories, overrides] = await Promise.all([
       getVipSenders(accountId).catch(() => new Set<string>()),
       getAllContacts(FREQUENT_CONTACT_COUNT).catch(() => []),
       getCategoriesForThreads(accountId, threads.map((t) => t.id)),
+      getSenderPriorityOverrides(accountId).catch(() => new Map<string, ThreadPriority>()),
     ]);
     const frequentEmails = new Set(contacts.map((c) => c.email.toLowerCase().trim()));
 
+    // Reply-behavior stats per sender (how much received, whether ever replied)
+    const replyStats = await getSenderReplyStatsBatch(
+      accountId,
+      threads.map((t) => t.fromAddress ?? ""),
+    ).catch(() => new Map());
+
     const ruleResults = new Map<string, { priority: ThreadPriority; reason?: string | null }>();
-    const aiCandidates: { id: string; subject: string; snippet: string; fromAddress: string }[] = [];
+    const aiCandidates: { id: string; subject: string; snippet: string; fromAddress: string; repliedBefore?: boolean }[] = [];
 
     for (const thread of threads) {
       const from = (thread.fromAddress ?? "").toLowerCase().trim();
+      // User-taught sender rules decide outright and beat everything, even VIP
+      const override = from ? overrides.get(from) : undefined;
+      if (override) {
+        ruleResults.set(thread.id, { priority: override, reason: "Sender rule" });
+        continue;
+      }
+      const stats = from ? replyStats.get(from) : undefined;
       const result = prioritizeByRules({
         category: categories.get(thread.id) ?? null,
         fromAddress: thread.fromAddress,
+        subject: thread.subject ?? null,
         isVipSender: from ? vipSenders.has(from) : false,
         isFrequentContact: from ? frequentEmails.has(from) : false,
+        hasRepliedToSender: stats ? stats.replied > 0 : undefined,
+        senderEmailCount: stats?.received,
       });
       if (result) {
         ruleResults.set(thread.id, { priority: result.priority, reason: result.reason });
@@ -57,6 +79,7 @@ export async function prioritizeNewThreads(accountId: string): Promise<void> {
           subject: thread.subject ?? "",
           snippet: thread.snippet ?? "",
           fromAddress: thread.fromAddress ?? "",
+          repliedBefore: stats ? stats.replied > 0 : undefined,
         });
       }
     }

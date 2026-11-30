@@ -9,6 +9,9 @@ import type {
   UpdateEventInput,
 } from "./types";
 import { generateVEvent, parseVEvent } from "./icalHelper";
+import { normalizeCalDavUrl } from "./autoDiscovery";
+import { davFetch } from "./davFetch";
+import { loginCalDavClient } from "./davLogin";
 import { getAccount } from "@/services/db/accounts";
 
 export class CalDAVProvider implements CalendarProvider {
@@ -23,7 +26,7 @@ export class CalDAVProvider implements CalendarProvider {
     const account = await getAccount(this.accountId);
     if (!account) throw new Error("Account not found");
 
-    const serverUrl = account.caldav_url;
+    const serverUrl = normalizeCalDavUrl(account.caldav_url ?? "");
     const username = account.caldav_username ?? account.email;
     const password = account.caldav_password;
 
@@ -36,9 +39,10 @@ export class CalDAVProvider implements CalendarProvider {
       credentials: { username, password },
       authMethod: "Basic",
       defaultAccountType: "caldav",
+      fetch: davFetch,
     });
 
-    await this.client.login();
+    await loginCalDavClient(this.client, { username, password }, serverUrl);
     return this.client;
   }
 

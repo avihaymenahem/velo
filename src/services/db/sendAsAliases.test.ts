@@ -60,6 +60,8 @@ describe("sendAsAliases service", () => {
         isDefault: false,
         treatAsAlias: true,
         verificationStatus: "accepted",
+        verificationError: null,
+        source: "gmail",
       });
 
       expect(mockDb.execute).toHaveBeenCalledWith(
@@ -194,6 +196,8 @@ describe("sendAsAliases service", () => {
         is_default: 0,
         treat_as_alias: 1,
         verification_status: "accepted",
+        verification_error: null,
+        source: "gmail",
         created_at: 1700000000,
       };
 
@@ -210,6 +214,8 @@ describe("sendAsAliases service", () => {
         isDefault: false,
         treatAsAlias: true,
         verificationStatus: "accepted",
+        verificationError: null,
+        source: "gmail",
       });
     });
 
@@ -225,6 +231,8 @@ describe("sendAsAliases service", () => {
         is_default: 0,
         treat_as_alias: 0,
         verification_status: "pending",
+        verification_error: null,
+        source: "manual",
         created_at: 1700000000,
       };
 

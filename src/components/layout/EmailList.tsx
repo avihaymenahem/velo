@@ -11,7 +11,8 @@ import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
 import { getThreadsForAccount, getThreadsForCategory, getNeedsActionThreads, getThreadLabelIds, deleteThread as deleteThreadFromDb } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
-import { isThreadPriority } from "@/services/db/threadPriorities";
+import { isThreadPriority, setThreadPriority } from "@/services/db/threadPriorities";
+import { setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
 import { getActiveFollowUpThreadIds } from "@/services/db/followUpReminders";
 import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
 import { getGmailClient } from "@/services/gmail/tokenManager";
@@ -23,7 +24,7 @@ import { getMessagesForThread } from "@/services/db/messages";
 import { getSmartFolderSearchQuery, mapSmartFolderRows, type SmartFolderRow } from "@/services/search/smartFolderQuery";
 import { getDb } from "@/services/db/connection";
 import { useT } from "@/i18n";
-import { Archive, Trash2, X, Ban, Filter, ChevronRight, Package, FolderSearch, ArrowUpDown } from "lucide-react";
+import { Archive, Trash2, X, Ban, Filter, ChevronRight, Package, FolderSearch, ArrowUpDown, Flag, UserCog } from "lucide-react";
 import { DigestCard } from "../email/DigestCard";
 import { EmptyState } from "../ui/EmptyState";
 import {
@@ -205,6 +206,33 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       ));
     } catch (err) {
       console.error("Bulk spam failed:", err);
+    }
+  };
+
+  // Bulk downgrade in the needs-action view: mark selected threads fyi, and
+  // optionally teach auto-prioritization to remember fyi for these senders.
+  const handleBulkMarkFyi = async (rememberSenders: boolean) => {
+    if (!activeAccountId || multiSelectCount === 0) return;
+    const ids = [...selectedThreadIds];
+    try {
+      await Promise.all(ids.map((id) => setThreadPriority(activeAccountId, id, "fyi", true)));
+      if (rememberSenders) {
+        const senders = new Set<string>();
+        for (const id of ids) {
+          const th = threads.find((t) => t.id === id);
+          if (th?.fromAddress) senders.add(th.fromAddress);
+        }
+        await Promise.all(
+          [...senders].map((email) => setSenderPriorityOverride(activeAccountId, email, "fyi")),
+        );
+      }
+      ids.forEach((id) =>
+        useThreadStore.getState().updateThread(id, { priority: "fyi", priorityReason: null }),
+      );
+      if (activeLabel === "needs-action") removeThreads(ids);
+      window.dispatchEvent(new Event("velo-sync-done"));
+    } catch (err) {
+      console.error("Bulk mark as FYI failed:", err);
     }
   };
 
@@ -611,6 +639,24 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
             >
               <Ban size={14} />
             </button>
+            {activeLabel === "needs-action" && (
+              <>
+                <button
+                  onClick={() => handleBulkMarkFyi(false)}
+                  title={t("Mark as FYI")}
+                  className="p-1.5 text-text-secondary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
+                >
+                  <Flag size={14} />
+                </button>
+                <button
+                  onClick={() => handleBulkMarkFyi(true)}
+                  title={t("Mark as FYI and remember senders")}
+                  className="p-1.5 text-text-secondary hover:text-text-primary hover:bg-bg-hover rounded transition-colors"
+                >
+                  <UserCog size={14} />
+                </button>
+              </>
+            )}
             <button
               onClick={clearMultiSelect}
               title={t("Clear selection")}

@@ -33,6 +33,11 @@ vi.mock("@/services/db/notificationVips", () => ({
   removeVipSender: vi.fn(() => Promise.resolve()),
 }));
 
+vi.mock("@/services/db/senderPriorityOverrides", () => ({
+  getSenderPriorityOverride: vi.fn(() => Promise.resolve(null)),
+  setSenderPriorityOverride: vi.fn(() => Promise.resolve()),
+}));
+
 vi.mock("@/services/contacts/gravatar", () => ({
   fetchAndCacheGravatarUrl: vi.fn(() => Promise.resolve(null)),
 }));
@@ -59,6 +64,7 @@ import {
   getLatestAuthResult,
 } from "@/services/db/contacts";
 import { isVipSender } from "@/services/db/notificationVips";
+import { getSenderPriorityOverride, setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
 
 const defaultProps = {
   email: "alice@company.com",
@@ -185,5 +191,31 @@ describe("ContactSidebar", () => {
     });
 
     expect(screen.queryByText("Notes")).not.toBeInTheDocument();
+  });
+
+  it("shows the sender default-priority selector and saves a choice", async () => {
+    render(<ContactSidebar {...defaultProps} />);
+
+    const select = await screen.findByDisplayValue("Auto (AI)");
+    expect(select).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: "fyi" } });
+    await waitFor(() => {
+      expect(setSenderPriorityOverride).toHaveBeenCalledWith(
+        defaultProps.accountId,
+        defaultProps.email,
+        "fyi",
+      );
+    });
+  });
+
+  it("shows the sender's saved default priority", async () => {
+    vi.mocked(getSenderPriorityOverride).mockResolvedValueOnce("fyi");
+
+    render(<ContactSidebar {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("FYI")).toBeInTheDocument();
+    });
   });
 });

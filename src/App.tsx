@@ -109,6 +109,7 @@ export default function App() {
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [initialized, setInitialized] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
   const [syncStates, setSyncStates] = useState<Map<string, AccountSyncState>>(new Map());
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
@@ -164,15 +165,19 @@ export default function App() {
       const detail = (e as CustomEvent<{ threadIds: string[] }>).detail;
       setMoveToFolderState({ open: true, threadIds: detail.threadIds });
     };
+    // Settings → Accounts asks for the add-account dialog, which lives here.
+    const openAddAccount = () => setShowAddAccount(true);
     window.addEventListener("velo-toggle-command-palette", togglePalette);
     window.addEventListener("velo-toggle-shortcuts-help", toggleHelp);
     window.addEventListener("velo-toggle-ask-inbox", toggleAskInbox);
     window.addEventListener("velo-move-to-folder", handleMoveToFolder);
+    window.addEventListener("velo-add-account", openAddAccount);
     return () => {
       window.removeEventListener("velo-toggle-command-palette", togglePalette);
       window.removeEventListener("velo-toggle-shortcuts-help", toggleHelp);
       window.removeEventListener("velo-toggle-ask-inbox", toggleAskInbox);
       window.removeEventListener("velo-move-to-folder", handleMoveToFolder);
+      window.removeEventListener("velo-add-account", openAddAccount);
     };
   }, []);
 
@@ -194,6 +199,19 @@ export default function App() {
   // Initialize database, load accounts, start sync
   useEffect(() => {
     async function init() {
+      try {
+        await runMigrations();
+      } catch (err) {
+        // A failed migration leaves the schema stale or broken. Continuing
+        // silently means every later query crashes on missing columns (e.g.
+        // "table accounts has no column named is_shared") — fail loudly here
+        // instead, with a visible error screen.
+        console.error("Migration failed:", err);
+        setInitError(err instanceof Error ? err.message : String(err));
+        invoke("close_splashscreen").catch(() => {});
+        return;
+      }
+
       try {
         await runMigrations();
 
@@ -560,6 +578,19 @@ export default function App() {
   }, []);
 
   if (!initialized) {
+    if (initError) {
+      return (
+        <div className="flex h-screen items-center justify-center bg-bg-primary">
+          <div className="flex flex-col items-center gap-3 px-8 text-center">
+            <span className="text-sm font-medium text-danger">{t("Database initialization failed")}</span>
+            <span className="max-w-md text-xs break-all font-mono text-text-tertiary">{initError}</span>
+            <span className="text-xs text-text-secondary">
+              {t("Restart the app and try again. If the problem persists, your database may need repair.")}
+            </span>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary">
         <div className="flex flex-col items-center gap-4">

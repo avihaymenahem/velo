@@ -11,7 +11,7 @@ import { Modal } from "@/components/ui/Modal";
 import { TextField } from "@/components/ui/TextField";
 import { insertCalDavAccount } from "@/services/db/accounts";
 import { useAccountStore } from "@/stores/accountStore";
-import { discoverCalDavSettings, testCalDavConnection } from "@/services/calendar/autoDiscovery";
+import { discoverCalDavSettings, testCalDavConnection, normalizeCalDavUrl, INVALID_CALDAV_URL_MESSAGE } from "@/services/calendar/autoDiscovery";
 import { useT } from "@/i18n";
 
 interface AddCalDavAccountProps {
@@ -68,6 +68,11 @@ export function AddCalDavAccount({ onClose, onSuccess, onBack }: AddCalDavAccoun
   }, [caldavUrl, username, password]);
 
   const handleCreate = useCallback(async () => {
+    const serverUrl = normalizeCalDavUrl(caldavUrl);
+    if (!serverUrl) {
+      setTestResult({ success: false, message: t(INVALID_CALDAV_URL_MESSAGE) });
+      return;
+    }
     setCreating(true);
     try {
       const id = crypto.randomUUID();
@@ -75,7 +80,7 @@ export function AddCalDavAccount({ onClose, onSuccess, onBack }: AddCalDavAccoun
         id,
         email,
         displayName: displayName || null,
-        caldavUrl,
+        caldavUrl: serverUrl,
         caldavUsername: username,
         caldavPassword: password,
       });

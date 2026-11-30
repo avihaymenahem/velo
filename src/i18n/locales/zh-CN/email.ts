@@ -107,6 +107,14 @@ export const email: Record<string, string> = {
   "Promotions email": "推广邮件",
   "Social email": "社交邮件",
   "Newsletters email": "订阅邮件",
+  "Updates email": "自动通知",
+  "Never replied": "从未回复",
+  "Sender rule": "发件人规则",
+  "Remember Sender Priority": "记住发件人优先级",
+  "Clear sender rule": "清除发件人规则",
+  "Default priority for this sender": "该发件人的默认优先级",
+  "Mark as FYI": "标为了解即可",
+  "Mark as FYI and remember senders": "标为了解即可并记住发件人",
 
   // --- EmailRenderer ---
   "Images hidden to protect your privacy.": "为保护你的隐私，图片已隐藏。",

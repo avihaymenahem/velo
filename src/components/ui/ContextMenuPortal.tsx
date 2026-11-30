@@ -35,6 +35,7 @@ import {
   Copy,
   Layers,
   VolumeX,
+  UserCog,
   Zap,
   Code,
   RefreshCw,
@@ -44,6 +45,7 @@ import { triggerSync } from "@/services/gmail/syncManager";
 import { useUIStore } from "@/stores/uiStore";
 import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
 import { setThreadPriority, clearThreadPriority, ALL_PRIORITIES, PRIORITY_LABELS } from "@/services/db/threadPriorities";
+import { setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
 import { useT, type TFunction } from "@/i18n";
 
 function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }, t: TFunction): string {
@@ -590,6 +592,37 @@ function ThreadMenu({
         },
       }]),
     },
+    // Sender-level memory: applies to this thread now and to future mail from
+    // this sender. Single-thread only — with a multi-select the sender is
+    // ambiguous (bulk "remember" lives in the needs-action list bar).
+    ...(!isMulti && thread.fromAddress
+      ? [{
+          id: "sender-priority",
+          label: t("Remember Sender Priority"),
+          icon: UserCog,
+          children: ALL_PRIORITIES.map((p) => ({
+            id: `sender-priority-${p}`,
+            label: t(PRIORITY_LABELS[p]),
+            action: async () => {
+              const from = thread.fromAddress;
+              if (!from) return;
+              await setSenderPriorityOverride(activeAccountId, from, p);
+              await setThreadPriority(activeAccountId, thread.id, p, true);
+              useThreadStore.getState().updateThread(thread.id, { priority: p });
+              window.dispatchEvent(new Event("velo-sync-done"));
+            },
+          })).concat([{
+            id: "sender-priority-clear",
+            label: t("Clear sender rule"),
+            action: async () => {
+              const from = thread.fromAddress;
+              if (!from) return;
+              await setSenderPriorityOverride(activeAccountId, from, null);
+              window.dispatchEvent(new Event("velo-sync-done"));
+            },
+          }]),
+        }]
+      : []),
     ...(quickSteps.length > 0
       ? [
           { id: "sep-4", label: "", separator: true },

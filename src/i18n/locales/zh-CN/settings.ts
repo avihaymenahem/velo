@@ -491,4 +491,82 @@ export const settings: Record<string, string> = {
   "Writing style analysis": "文风分析",
   "Daily digest": "每日摘要",
   "Smart label matching": "智能标签匹配",
+
+  // Settings › Accounts: list + detail shell
+  "Pick an account to edit its name, send-as identities, calendar and server settings. A shared mailbox is just another account: add it with the same server and password.":
+    "选择账户即可修改名称、发件身份、日历与服务器设置。公共邮箱就是另一个账户：用同一套服务器和密码添加即可。",
+  "Select an account on the left.": "在左侧选择一个账户。",
+  "Loading accounts...": "正在加载账户...",
+  "Shared": "共享",
+  "Server": "服务器",
+  "Remove account": "移除账户",
+  "Remove {account}? Its cached mail, aliases and calendars are deleted from this device.":
+    "移除 {account}？本机缓存中的邮件、别名和日历都会删除。",
+  "Account re-authorized.": "账户已重新授权。",
+  "Resync started. This can take a few minutes.": "已开始重新同步，可能需要几分钟。",
+  "Shown in the sidebar and on sent mail": "显示在侧边栏和发出的邮件里",
+  "Applies to the next full resync of this account only.": "只对该账户下一次完整重新同步生效。",
+  "Use the global setting ({days} days)": "使用全局设置（{days} 天）",
+  "Shared mailbox": "共享邮箱",
+  "A mailbox you use with others (e.g. support@). Grouped with the other addresses of the same server and never treated as your personal signature source.":
+    "与他人共读的邮箱（如 support@）。会与同服务器的其他地址归为一组，也不会计入你的个人写作风格。",
+  "IMAP server": "IMAP 服务器",
+  "SMTP server": "SMTP 服务器",
+  "SSL/TLS": "SSL/TLS",
+  "STARTTLS": "STARTTLS",
+  "Leave blank to keep the current password": "留空则保持原密码",
+  "Accept invalid certificates": "接受无效证书",
+
+  // Settings › Accounts: send-as identities
+  "Add identity": "添加发件身份",
+  "Sync from Gmail": "从 Gmail 同步",
+  "Added here": "本机添加",
+  "From Gmail": "来自 Gmail",
+  "Verified": "已验证",
+  "Not verified": "未验证",
+  "Verification failed": "验证失败",
+  "Aliases reloaded from Gmail": "已从 Gmail 重新读取别名",
+  "Enter a valid email address": "请输入有效的邮箱地址",
+  "Test message sent to {email}": "测试邮件已发送至 {email}",
+  "Remove {email}? Mail sent from it will no longer be possible.": "移除 {email}？移除后无法再用该地址发信。",
+  "Send a test message from this address": "从这个地址发一封测试邮件",
+  "IMAP accounts have no alias API: add the addresses your server lets you send as. Velo verifies one by sending it a test message.":
+    "IMAP 账户没有别名接口：把服务器允许你发信的地址加进来，Velo 会发一封测试邮件来验证。",
+  "No send-as identities yet.": "还没有发件身份。",
+  "Whether the address can send is decided by the server when you verify it.":
+    "该地址能否发信由服务器决定，验证时会实际发一封测试信。",
+  "Loading aliases...": "正在加载别名...",
+  "Display name (optional)": "显示名称（可选）",
+  "Reply-to address (optional)": "回复地址（可选）",
+  "name@yourdomain.com": "name@yourdomain.com",
+
+  // Settings › Accounts: calendar tab
+  "Calendars in this account": "该账户的日历",
+  "Calendars come from the Google account itself. Pick the one Velo should write new events to.":
+    "日历来自 Google 账户本身。选一个 Velo 默认写入新事件的目标。",
+  "Calendars come from the CalDAV server below. The calendar page merges them with your other accounts.":
+    "日历来自下方的 CalDAV 服务器。日历页会把它和其他账户合并显示。",
+  "No calendar connected for this account yet.": "该账户还没连接日历。",
+  "Calendars appear after the next sync.": "下次同步后会出现日历。",
+  "Hide on the calendar page": "在日历页隐藏",
+  "Show on the calendar page": "在日历页显示",
+  "New events go here": "新事件写入这里",
+  "Use for new events": "设为默认写入",
+  "The default is global: new events created from any account land in this calendar.":
+    "默认写入是全局的：任何账户新建的事件都会落在该日历。",
+  "Google": "Google",
+
+  // Calendar page: merged accounts
+  "New events go to": "新事件写入",
+  "Write target": "写入目标",
+  "Primary calendar of the first account": "第一个账户的主日历",
+  "{count} total": "共 {count} 个",
+
+  // Add IMAP account: shared mailbox + reuse server
+  "This is a shared mailbox": "这是共享邮箱",
+  "For addresses like support@ or hr@ that several people read. It signs in as its own account and sits next to your other addresses from the same server.":
+    "适合 support@、hr@ 这类多人共读的地址。它会作为独立账户登录，并与同一服务器的其他地址排在一起。",
+  "Copy settings from an existing account": "复用已有账户的设置",
+  "Choose an account (optional)": "选择账户（可选）",
+  "Fills in both servers and the password saved for that account.": "会填入该账户已保存的收发服务器和密码。",
 };

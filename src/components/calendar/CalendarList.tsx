@@ -1,52 +1,126 @@
+import { useMemo } from "react";
 import type { DbCalendar } from "@/services/db/calendars";
 import { useT } from "@/i18n";
 
 interface CalendarListProps {
   calendars: DbCalendar[];
+  /** account id → the address shown as the group heading */
+  accountEmails: Map<string, string>;
+  defaultCalendarId: string;
+  onSetDefault: (calendarId: string) => void;
   onVisibilityChange: (calendarId: string, visible: boolean) => void;
 }
 
-export function CalendarList({ calendars, onVisibilityChange }: CalendarListProps) {
+export function CalendarList({
+  calendars,
+  accountEmails,
+  defaultCalendarId,
+  onSetDefault,
+  onVisibilityChange,
+}: CalendarListProps) {
   const t = useT();
+
+  const groups = useMemo(() => {
+    const byAccount = new Map<string, DbCalendar[]>();
+    for (const calendar of calendars) {
+      const list = byAccount.get(calendar.account_id);
+      if (list) list.push(calendar);
+      else byAccount.set(calendar.account_id, [calendar]);
+    }
+    return Array.from(byAccount.entries());
+  }, [calendars]);
+
   return (
-    <div className="w-52 border-r border-border-primary p-3 overflow-y-auto shrink-0">
-      <h3 className="text-xs font-medium text-text-tertiary uppercase tracking-wider mb-2">
-        {t("Calendars")}
-      </h3>
-      <div className="space-y-1">
-        {calendars.map((cal) => (
-          <label
-            key={cal.id}
-            className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-bg-hover cursor-pointer transition-colors"
-          >
-            <input
-              type="checkbox"
-              checked={!!cal.is_visible}
-              onChange={(e) => onVisibilityChange(cal.id, e.target.checked)}
-              className="sr-only"
-            />
-            <span
-              className={`w-3 h-3 rounded-sm border-2 flex items-center justify-center shrink-0 transition-colors ${
-                cal.is_visible
-                  ? "border-transparent"
-                  : "border-border-primary bg-transparent"
-              }`}
-              style={cal.is_visible ? { backgroundColor: cal.color ?? "var(--color-accent)" } : undefined}
-            >
-              {!!cal.is_visible && (
-                <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-                  <path d="M1.5 4L3 5.5L6.5 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              )}
-            </span>
-            <span className="text-sm text-text-primary truncate">
-              {cal.display_name ?? t("Calendar")}
-            </span>
-            {!!cal.is_primary && (
-              <span className="text-[0.6rem] text-text-tertiary ml-auto shrink-0">{t("Primary")}</span>
-            )}
-          </label>
+    <div className="w-56 border-r border-border-primary p-3 overflow-y-auto shrink-0 flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-text-secondary">{t("Calendars")}</span>
+        <span className="text-[0.6rem] text-text-tertiary">
+          {t("{count} total", { count: calendars.length })}
+        </span>
+      </div>
+
+      <div className="space-y-3">
+        {groups.map(([accountId, rows]) => (
+          <div key={accountId}>
+            <p className="text-[0.6rem] font-medium text-text-tertiary px-1 mb-1 truncate">
+              {accountEmails.get(accountId) ?? rows[0]?.provider ?? ""}
+            </p>
+            <div className="space-y-0.5">
+              {rows.map((calendar) => {
+                const color = calendar.color ?? "var(--color-accent)";
+                const isVisible = calendar.is_visible === 1;
+                return (
+                  <div
+                    key={calendar.id}
+                    className="flex items-center gap-2 px-1 py-1 rounded hover:bg-bg-hover"
+                  >
+                    <button
+                      onClick={() => onVisibilityChange(calendar.id, !isVisible)}
+                      title={isVisible ? t("Hide") : t("Show")}
+                      className="w-3.5 h-3.5 rounded-[3px] flex items-center justify-center shrink-0"
+                      style={{
+                        background: isVisible ? color : "transparent",
+                        border: isVisible ? "none" : "1px solid var(--color-border-primary)",
+                      }}
+                    >
+                      {isVisible && (
+                        <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
+                          <path
+                            d="M1 4l2 2 4-4"
+                            stroke="white"
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      )}
+                    </button>
+                    <span
+                      className={`text-xs truncate flex-1 ${
+                        isVisible ? "text-text-primary" : "text-text-tertiary"
+                      }`}
+                      title={calendar.display_name ?? t("Calendar")}
+                    >
+                      {calendar.display_name ?? t("Calendar")}
+                    </span>
+                    {calendar.id === defaultCalendarId && (
+                      <span className="text-[0.55rem] px-1 py-px rounded-full bg-accent/10 text-accent shrink-0">
+                        {t("Write target")}
+                      </span>
+                    )}
+                    {calendar.is_primary === 1 && calendar.id !== defaultCalendarId && (
+                      <span className="text-[0.55rem] text-text-tertiary shrink-0">
+                        {t("Primary")}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         ))}
+      </div>
+
+      <div className="mt-auto pt-3 border-t border-border-primary">
+        <label className="text-[0.6rem] font-medium text-text-tertiary block mb-1">
+          {t("New events go to")}
+        </label>
+        <select
+          value={defaultCalendarId}
+          onChange={(e) => onSetDefault(e.target.value)}
+          className="w-full bg-bg-tertiary text-text-primary text-xs px-2 py-1.5 rounded border border-border-primary focus:border-accent outline-none"
+        >
+          <option value="">{t("Primary calendar of the first account")}</option>
+          {groups.map(([accountId, rows]) => (
+            <optgroup key={accountId} label={accountEmails.get(accountId) ?? ""}>
+              {rows.map((calendar) => (
+                <option key={calendar.id} value={calendar.id}>
+                  {calendar.display_name ?? t("Calendar")}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
       </div>
     </div>
   );
