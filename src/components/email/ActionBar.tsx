@@ -15,6 +15,9 @@ import type { DbMessage } from "@/services/db/messages";
 import { insertFollowUpReminder, getFollowUpForThread, cancelFollowUpForThread } from "@/services/db/followUpReminders";
 import { Button } from "@/components/ui/Button";
 import { useT } from "@/i18n";
+import { CalendarPlus } from "lucide-react";
+import { useCalendarStore } from "@/stores/calendarStore";
+import { router } from "@/router";
 
 interface ActionBarProps {
   thread: Thread;
@@ -203,6 +206,17 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
     }
   };
 
+  const handleCreateEventFromEmail = () => {
+    const lastMsg = messages?.[messages.length - 1];
+    const draft = {
+      summary: thread.subject || t("(No subject)"),
+      description: t("Created from email: {subject}", { subject: thread.subject || t("(No subject)") }),
+      attendees: lastMsg?.from_address ? [{ email: lastMsg.from_address }] : undefined,
+    };
+    useCalendarStore.getState().openFullCreate(draft);
+    router.navigate({ to: "/calendar" });
+  };
+
   return (
     <>
       <div className="flex items-center gap-1 px-3 py-3 border-b border-border-secondary bg-bg-secondary">
@@ -316,6 +330,15 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
             onClick={handleUnsubscribe}
             title={unsubscribeStatus === "loading" ? t("Unsubscribing...") : unsubscribeStatus === "done" ? t("Unsubscribed") : t("Unsubscribe (u)")}
             className={unsubscribeStatus === "done" ? "text-success" : ""}
+          />
+        )}
+        {hasLastMessage && (
+          <Button
+            variant="secondary"
+            iconOnly
+            icon={<CalendarPlus size={15} />}
+            onClick={handleCreateEventFromEmail}
+            title={t("Create event from email")}
           />
         )}
 

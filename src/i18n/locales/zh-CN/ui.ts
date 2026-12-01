@@ -1,10 +1,11 @@
 /**
  * Shared UI components: ContextMenuPortal (context menu labels and quoted
- * reply/forward headers), DndProvider (drag overlay), OfflineBanner.
+ * reply/forward headers), DndProvider (drag overlay), OfflineBanner,
+ * UnsyncedFoldersBanner.
  * EmptyState, Skeleton, ContextMenu and the illustrations render only
  * prop-driven or graphical content — no dictionary entries needed.
- * Note: "{count} conversations", "{count} selected", "Clear selection" and
- * "Try a different search term" are defined in windows.ts.
+ * Note: "{count} conversations", "{count} selected", "Clear selection",
+ * "Try a different search term" and "Syncing..." are defined in windows.ts.
  */
 export const ui: Record<string, string> = {
   // DndProvider drag overlay
@@ -12,6 +13,11 @@ export const ui: Record<string, string> = {
 
   // OfflineBanner
   "You're offline — changes will sync when you reconnect": "你已离线——恢复连接后将同步更改",
+
+  // UnsyncedFoldersBanner
+  "Search only covers synced folders — {{count}} not synced yet":
+    "搜索仅覆盖已同步的目录——还有 {{count}} 个目录未同步",
+  "Sync all folders": "同步全部目录",
 
   // Context menus — sidebar labels & folders
   "Sync this folder": "同步此文件夹",

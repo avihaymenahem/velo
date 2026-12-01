@@ -37,6 +37,11 @@ interface GoogleCalendarEvent {
   htmlLink?: string;
   iCalUID?: string;
   etag?: string;
+  recurrence?: string[];
+  reminders?: {
+    useDefault?: boolean;
+    overrides?: { method: string; minutes: number }[];
+  };
 }
 
 interface GoogleEventListResponse {
@@ -69,18 +74,28 @@ export class GoogleCalendarProvider implements CalendarProvider {
 
   async fetchEvents(calendarRemoteId: string, timeMin: string, timeMax: string): Promise<CalendarEventData[]> {
     const client = await this.getClient();
-    const params = new URLSearchParams({
-      timeMin,
-      timeMax,
-      singleEvents: "true",
-      orderBy: "startTime",
-      maxResults: "250",
-    });
 
     const encodedId = encodeURIComponent(calendarRemoteId);
-    const url = `${CALENDAR_API_BASE}/calendars/${encodedId}/events?${params}`;
-    const response = await client.request<GoogleEventListResponse>(url);
-    return (response.items ?? []).map(mapGoogleEvent);
+    const items: GoogleCalendarEvent[] = [];
+    let pageToken: string | undefined;
+
+    do {
+      const params = new URLSearchParams({
+        timeMin,
+        timeMax,
+        singleEvents: "true",
+        orderBy: "startTime",
+        maxResults: "250",
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+
+      const url = `${CALENDAR_API_BASE}/calendars/${encodedId}/events?${params}`;
+      const response = await client.request<GoogleEventListResponse>(url);
+      items.push(...(response.items ?? []));
+      pageToken = response.nextPageToken;
+    } while (pageToken);
+
+    return items.map(mapGoogleEvent);
   }
 
   async createEvent(calendarRemoteId: string, event: CreateEventInput): Promise<CalendarEventData> {
@@ -105,6 +120,17 @@ export class GoogleCalendarProvider implements CalendarProvider {
 
     if (event.attendees) {
       body.attendees = event.attendees;
+    }
+
+    if (event.recurrence) {
+      body.recurrence = [`RRULE:${event.recurrence}`];
+    }
+
+    if (event.reminderMinutes !== undefined && event.reminderMinutes > 0) {
+      body.reminders = {
+        useDefault: false,
+        overrides: [{ method: "popup", minutes: event.reminderMinutes }],
+      };
     }
 
     const created = await client.request<GoogleCalendarEvent>(url, {
@@ -134,6 +160,19 @@ export class GoogleCalendarProvider implements CalendarProvider {
         body.start = { dateTime: new Date(event.startTime).toISOString(), timeZone: tz };
         body.end = { dateTime: new Date(event.endTime).toISOString(), timeZone: tz };
       }
+    }
+
+    if (event.recurrence !== undefined) {
+      // Empty string clears recurrence; otherwise send the RRULE body
+      body.recurrence = event.recurrence ? [`RRULE:${event.recurrence}`] : [];
+    }
+
+    if (event.reminderMinutes !== undefined) {
+      // 0 restores the calendar's default reminders; otherwise set a popup override
+      body.reminders =
+        event.reminderMinutes > 0
+          ? { useDefault: false, overrides: [{ method: "popup", minutes: event.reminderMinutes }] }
+          : { useDefault: true };
     }
 
     const updated = await client.request<GoogleCalendarEvent>(url, {
@@ -244,5 +283,7 @@ function mapGoogleEvent(event: GoogleCalendarEvent): CalendarEventData {
     attendeesJson: event.attendees ? JSON.stringify(event.attendees) : null,
     htmlLink: event.htmlLink ?? null,
     icalData: null,
+    rrule: event.recurrence?.[0]?.replace(/^RRULE:/i, "") ?? null,
+    reminderMinutes: event.reminders?.overrides?.[0]?.minutes ?? null,
   };
 }

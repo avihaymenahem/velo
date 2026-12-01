@@ -21,6 +21,31 @@ const PRIORITY_FLAG_COLORS: Record<string, string> = {
   action: "text-warning",
 };
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function HighlightText({ text, terms }: { text: string; terms?: string[] }) {
+  if (!terms || terms.length === 0 || !text) return <>{text}</>;
+  const escaped = terms.filter(Boolean).map(escapeRegExp);
+  if (escaped.length === 0) return <>{text}</>;
+  const re = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts = text.split(re);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <mark key={i} className="bg-accent-light text-accent-hover rounded px-0.5">
+            {part}
+          </mark>
+        ) : (
+          <span key={i}>{part}</span>
+        ),
+      )}
+    </>
+  );
+}
+
 interface ThreadCardProps {
   thread: Thread;
   isSelected: boolean;
@@ -30,9 +55,10 @@ interface ThreadCardProps {
   showCategoryBadge?: boolean;
   hasFollowUp?: boolean;
   showPriorityReason?: boolean;
+  highlightTerms?: string[];
 }
 
-export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp, showPriorityReason }: ThreadCardProps) {
+export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp, showPriorityReason, highlightTerms }: ThreadCardProps) {
   const t = useT();
   const isMultiSelected = useThreadStore((s) => s.selectedThreadIds.has(thread.id));
   const hasMultiSelect = useThreadStore((s) => s.selectedThreadIds.size > 0);
@@ -159,13 +185,17 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
               thread.isRead ? "text-text-secondary" : "text-text-primary"
             }`}
           >
-            {thread.subject ?? t("(No subject)")}
+            {thread.subject ? (
+              <HighlightText text={thread.subject} terms={highlightTerms} />
+            ) : (
+              t("(No subject)")
+            )}
           </div>
 
           {/* Snippet + indicators */}
           <div className={`flex items-center gap-1.5 mt-0.5 ${emailDensity === "compact" ? "hidden" : ""}`}>
             <span className="text-xs text-text-tertiary truncate flex-1">
-              {thread.snippet}
+              <HighlightText text={thread.snippet ?? ""} terms={highlightTerms} />
             </span>
             {showPriorityReason && thread.priorityReason && (
               <span className="shrink-0 text-[0.625rem] text-text-tertiary" title={t(thread.priorityReason)}>

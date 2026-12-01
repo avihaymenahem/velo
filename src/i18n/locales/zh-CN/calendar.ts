@@ -78,4 +78,66 @@ export const calendar: Record<string, string> = {
 
   // CalendarList
   "Calendars": "日历",
+  "Holidays": "节假日",
+  "Personal": "个人",
+  "Work": "工作",
+
+  // QuickCreatePopover / EventForm
+  "More options": "更多选项",
+  "Does not repeat": "不重复",
+  "Daily": "每天",
+  "Weekly": "每周",
+  "Monthly": "每月",
+  "Yearly": "每年",
+  "DAILY": "每天",
+  "WEEKLY": "每周",
+  "MONTHLY": "每月",
+  "YEARLY": "每年",
+  "Custom repeat": "自定义重复",
+  "Repeat": "重复",
+  "Reminder": "提醒",
+  "5 minutes before": "提前 5 分钟",
+  "10 minutes before": "提前 10 分钟",
+  "15 minutes before": "提前 15 分钟",
+  "30 minutes before": "提前 30 分钟",
+  "1 hour before": "提前 1 小时",
+  "1 day before": "提前 1 天",
+  "{n} minutes before": "提前 {n} 分钟",
+  "Add attendees": "添加参与者",
+
+  // DayEventsPopover
+  "No events": "无事件",
+  "Total: {n} events": "共 {n} 个事件",
+
+  // EventDetailModal
+  "Event Details": "事件详情",
+  "Repeats": "重复",
+  "Repeats {freq}": "{freq}重复",
+  "Confirm delete": "确认删除",
+
+  // CalendarPage / calendarActions toasts
+  "No calendar available": "没有可用日历",
+  "Event created": "已创建事件",
+  "Event updated": "已更新事件",
+  "Event deleted": "已删除事件",
+  "Event restored": "已恢复事件",
+  "Failed to create event": "创建事件失败",
+  "Failed to update event": "更新事件失败",
+  "Failed to delete event": "删除事件失败",
+  "Failed to restore event": "恢复事件失败",
+
+  // AI quick add (CalendarToolbar / CalendarPage)
+  "Add event: Friday 3pm coffee": "添加事件：周五下午3点喝咖啡",
+  "Could not understand that": "没能理解这句话",
+
+  // Event reminders
+  "Event reminder": "事件提醒",
+
+  // .ics import (AttachmentList)
+  "Add to calendar": "添加到日历",
+  "Could not read calendar invite": "无法读取日历邀请",
+
+  // Email → event (ActionBar)
+  "Create event from email": "由邮件创建事件",
+  "Created from email: {subject}": "来自邮件：{subject}",
 };

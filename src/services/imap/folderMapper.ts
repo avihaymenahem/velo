@@ -137,6 +137,67 @@ export function isInboxSubfolder(path: string): boolean {
   return /^inbox[\/\\]/i.test(path);
 }
 
+// ---------------------------------------------------------------------------
+// Sync priority
+// ---------------------------------------------------------------------------
+
+/**
+ * The highest priority tier that still counts as a "live mail" folder.
+ * Folders at or below this tier are always synced eagerly; slower
+ * archive-like folders can be synced lazily/on demand.
+ */
+export const EAGER_SYNC_PRIORITY_MAX = 1;
+
+/**
+ * Resolve a folder's effective special-use key: the RFC 6154 attribute when
+ * the server reports one we know, otherwise well-known folder-name matching
+ * (same resolution rules as mapFolderToLabel).
+ */
+function resolveSpecialUse(folder: ImapFolder): string | null {
+  if (folder.special_use && SPECIAL_USE_MAP[folder.special_use]) {
+    return folder.special_use;
+  }
+  const lowerPath = folder.path.toLowerCase();
+  const lowerName = folder.name.toLowerCase();
+  return FOLDER_NAME_MAP[lowerPath] ?? FOLDER_NAME_MAP[lowerName] ?? null;
+}
+
+/**
+ * Sync priority tier for a folder. Lower = sync earlier. Directs the order
+ * initial/delta sync walk folders in, so INBOX mail lands in the local DB
+ * before large archive folders:
+ *
+ *  0 — INBOX and its subfolders (live incoming mail; subfolders inherit the
+ *      INBOX label so they surface in the inbox view too)
+ *  1 — Sent / Drafts / Junk (live conversation + review mail)
+ *  2 — user folders (can still receive server-side-filtered mail)
+ *  3 — Trash / Archive (only change on user action or auto-expiry)
+ *  4 — virtual special-use folders (\Flagged, \All, \Important) that only
+ *      mirror mail already stored from other folders
+ */
+export function getFolderSyncPriority(folder: ImapFolder): number {
+  const specialUse = resolveSpecialUse(folder);
+  if (specialUse === "\\Inbox" || isInboxSubfolder(folder.raw_path)) return 0;
+  if (specialUse === "\\Sent" || specialUse === "\\Drafts" || specialUse === "\\Junk") {
+    return 1;
+  }
+  if (specialUse === "\\Trash" || specialUse === "\\Archive") return 3;
+  if (specialUse) return 4;
+  return 2;
+}
+
+/** Whether this folder is a "live mail" folder that must always sync eagerly. */
+export function isEagerSyncFolder(folder: ImapFolder): boolean {
+  return getFolderSyncPriority(folder) <= EAGER_SYNC_PRIORITY_MAX;
+}
+
+/** Sort folders from highest to lowest sync priority (stable sort). */
+export function sortFoldersBySyncPriority<T extends ImapFolder>(folders: T[]): T[] {
+  return [...folders].sort(
+    (a, b) => getFolderSyncPriority(a) - getFolderSyncPriority(b),
+  );
+}
+
 /**
  * Get the label IDs that a message in a given folder should have.
  * For example, a message in INBOX that is flagged (starred) would get

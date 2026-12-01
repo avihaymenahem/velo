@@ -157,6 +157,71 @@ export async function deleteMessagesByAccountAndIds(
   }
 }
 
+/**
+ * Look up local message rows for a folder by IMAP UID. Used to apply
+ * server-side flag changes (CONDSTORE) to the matching message rows.
+ */
+export async function getImapMessagesByUids(
+  accountId: string,
+  folder: string,
+  uids: number[],
+): Promise<Array<{ id: string; imap_uid: number; thread_id: string }>> {
+  if (uids.length === 0) return [];
+  const db = await getDb();
+  const rows: Array<{ id: string; imap_uid: number; thread_id: string }> = [];
+  for (let i = 0; i < uids.length; i += 500) {
+    const chunk = uids.slice(i, i + 500);
+    const placeholders = chunk.map((_, idx) => `$${idx + 3}`).join(", ");
+    const part = await db.select<Array<{ id: string; imap_uid: number; thread_id: string }>>(
+      `SELECT id, imap_uid, thread_id FROM messages
+       WHERE account_id = $1 AND imap_folder = $2 AND imap_uid IN (${placeholders})`,
+      [accountId, folder, ...chunk],
+    );
+    rows.push(...part);
+  }
+  return rows;
+}
+
+/**
+ * Set read/starred flags on a set of message rows (by row id). Used when
+ * applying CONDSTORE flag updates coming from the server.
+ */
+export async function updateMessageFlags(
+  accountId: string,
+  messageIds: string[],
+  isRead: boolean,
+  isStarred: boolean,
+): Promise<void> {
+  if (messageIds.length === 0) return;
+  const db = await getDb();
+  for (let i = 0; i < messageIds.length; i += 500) {
+    const chunk = messageIds.slice(i, i + 500);
+    const placeholders = chunk.map((_, idx) => `$${idx + 4}`).join(", ");
+    await db.execute(
+      `UPDATE messages SET is_read = $1, is_starred = $2
+       WHERE account_id = $3 AND id IN (${placeholders})`,
+      [isRead ? 1 : 0, isStarred ? 1 : 0, accountId, ...chunk],
+    );
+  }
+}
+
+/**
+ * List local IMAP message rows for a folder (id + UID + thread). Used for
+ * expunge reconciliation: a local UID absent from the server's UID set was
+ * deleted on the server.
+ */
+export async function getLocalImapMessagesForFolder(
+  accountId: string,
+  folder: string,
+): Promise<Array<{ id: string; imap_uid: number; thread_id: string }>> {
+  const db = await getDb();
+  return db.select<Array<{ id: string; imap_uid: number; thread_id: string }>>(
+    `SELECT id, imap_uid, thread_id FROM messages
+     WHERE account_id = $1 AND imap_folder = $2 AND imap_uid IS NOT NULL`,
+    [accountId, folder],
+  );
+}
+
 export async function updateMessageThreadIds(
   accountId: string,
   messageIds: string[],

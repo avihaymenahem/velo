@@ -117,6 +117,7 @@ pub fn run() {
             commands::imap_sync_folder,
             commands::imap_raw_fetch_diagnostic,
             commands::imap_delta_check,
+            commands::imap_fetch_flag_updates,
             commands::imap_start_watch,
             commands::imap_stop_watch,
             commands::smtp_send_email,

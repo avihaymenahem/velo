@@ -9,6 +9,7 @@ vi.mock("./tauriCommands", () => ({
   imapSearchAllUids: vi.fn(),
   imapSearchFolder: vi.fn(),
   imapDeltaCheck: vi.fn(),
+  imapFetchFlagUpdates: vi.fn(),
 }));
 vi.mock("./imapConfigBuilder", () => ({
   buildImapConfig: vi.fn(() => ({
@@ -36,11 +37,19 @@ vi.mock("./folderMapper", () => ({
   ),
   syncFoldersToLabels: vi.fn(),
   getSyncableFolders: vi.fn((folders: unknown[]) => folders),
+  // Default: every folder is eager → initial sync tests fetch everything.
+  // The imapDeltaSync describe installs the REAL implementations.
+  isEagerSyncFolder: vi.fn(() => true),
+  sortFoldersBySyncPriority: vi.fn((folders: unknown[]) => folders),
 }));
 vi.mock("../db/messages", () => ({
   upsertMessage: vi.fn(),
   updateMessageThreadIds: vi.fn(),
   getMessagesForThread: vi.fn(async () => []),
+  getImapMessagesByUids: vi.fn(async () => []),
+  updateMessageFlags: vi.fn(async () => undefined),
+  getLocalImapMessagesForFolder: vi.fn(async () => []),
+  deleteMessagesByAccountAndIds: vi.fn(async () => undefined),
 }));
 vi.mock("../db/threads", () => ({
   upsertThread: vi.fn(),
@@ -49,6 +58,7 @@ vi.mock("../db/threads", () => ({
   setThreadLabelPresence: vi.fn(),
   getThreadReadState: vi.fn(async () => null),
   recomputeThreadAggregates: vi.fn(),
+  recomputeThreadFlags: vi.fn(),
   deleteThread: vi.fn(),
 }));
 vi.mock("../db/attachments", () => ({
@@ -69,11 +79,24 @@ vi.mock("../db/folderSyncState", () => ({
   upsertFolderSyncState: vi.fn(),
   getAllFolderSyncStates: vi.fn(),
 }));
+vi.mock("../db/settings", () => ({
+  getSetting: vi.fn(async () => null),
+  setSetting: vi.fn(),
+}));
 vi.mock("../db/pendingOperations", () => ({
   getPendingOpsForResource: vi.fn(() => []),
 }));
 
-import { imapMessageToParsedMessage, imapInitialSync, formatImapDate, computeSinceDate, isConnectionError } from "./imapSync";
+import {
+  imapMessageToParsedMessage,
+  imapInitialSync,
+  imapDeltaSync,
+  syncImapFolderNow,
+  formatImapDate,
+  computeSinceDate,
+  isConnectionError,
+  invalidateFolderListCache,
+} from "./imapSync";
 import {
   createMockImapMessage,
   createMockImapAccount,
@@ -81,14 +104,30 @@ import {
   createMockImapFolderStatus,
   createMockImapFetchResult,
 } from "@/test/mocks";
-import { imapListFolders, imapSearchFolder, imapFetchMessages } from "./tauriCommands";
-import { getAccount } from "../db/accounts";
+import {
+  imapListFolders,
+  imapSearchFolder,
+  imapFetchMessages,
+  imapDeltaCheck,
+  imapFetchFlagUpdates,
+  imapSearchAllUids,
+} from "./tauriCommands";
+import { getAccount, updateAccountSyncState } from "../db/accounts";
 import { withTransaction } from "../db/connection";
-import { upsertMessage, updateMessageThreadIds } from "../db/messages";
-import { upsertThread, deleteThread } from "../db/threads";
+import {
+  upsertMessage,
+  updateMessageThreadIds,
+  getImapMessagesByUids,
+  updateMessageFlags,
+  getLocalImapMessagesForFolder,
+  deleteMessagesByAccountAndIds,
+} from "../db/messages";
+import { upsertThread, deleteThread, recomputeThreadFlags } from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
-import { upsertFolderSyncState } from "../db/folderSyncState";
+import { upsertFolderSyncState, getAllFolderSyncStates } from "../db/folderSyncState";
 import { getPendingOpsForResource } from "../db/pendingOperations";
+import { getSetting } from "../db/settings";
+import { isEagerSyncFolder, sortFoldersBySyncPriority } from "./folderMapper";
 
 describe("imapMessageToParsedMessage", () => {
   it("converts basic IMAP message to ParsedMessage format", () => {
@@ -796,5 +835,537 @@ describe("imapInitialSync — placeholder cleanup", () => {
     // Threading should merge the two messages into one thread,
     // so at least one placeholder thread (the one not chosen as thread ID) should be deleted
     expect(mockDeleteThread).toHaveBeenCalled();
+  });
+});
+
+describe("imapDeltaSync", () => {
+  const mockGetAccount = vi.mocked(getAccount);
+  const mockImapListFolders = vi.mocked(imapListFolders);
+  const mockImapSearchFolder = vi.mocked(imapSearchFolder);
+  const mockImapFetchMessages = vi.mocked(imapFetchMessages);
+  const mockImapDeltaCheck = vi.mocked(imapDeltaCheck);
+  const mockGetAllFolderSyncStates = vi.mocked(getAllFolderSyncStates);
+  const mockUpsertThread = vi.mocked(upsertThread);
+  const mockUpdateAccountSyncState = vi.mocked(updateAccountSyncState);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mockGetAccount.mockResolvedValue(createMockImapAccount({ id: "acc-1" }));
+    // clearAllMocks does NOT reset implementations set by earlier tests
+    // (e.g. a "lazy sync disabled" test forcing getSetting to "false").
+    vi.mocked(getSetting).mockImplementation(async () => null);
+    // folderListCache is module-level — reset between tests
+    invalidateFolderListCache();
+    // Use the REAL folderMapper priority logic so ordering behavior is real
+    const actual = await vi.importActual<typeof import("./folderMapper")>("./folderMapper");
+    vi.mocked(sortFoldersBySyncPriority).mockImplementation(
+      actual.sortFoldersBySyncPriority as typeof sortFoldersBySyncPriority,
+    );
+    vi.mocked(isEagerSyncFolder).mockImplementation(
+      actual.isEagerSyncFolder as typeof isEagerSyncFolder,
+    );
+  });
+
+  /**
+   * Two existing folders, deliberately listed Archive-before-INBOX by the
+   * server. INBOX has one new message; Archive reports UIDVALIDITY changed
+   * (a slow full-resync). Priority sorting must process INBOX first and
+   * stream it to the DB before the Archive resync starts.
+   */
+  function setupInboxNewMailAndArchiveResync() {
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "Archive", raw_path: "Archive", name: "Archive", exists: 10 }),
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+      { account_id: "acc-1", folder_path: "Archive", uidvalidity: 1, last_uid: 50, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [101], uidvalidity_changed: false },
+      { folder: "Archive", uidvalidity: 2, new_uids: [], uidvalidity_changed: true },
+    ]);
+    const inboxMsg = createMockImapMessage({
+      uid: 101,
+      folder: "INBOX",
+      message_id: "<new-inbox@test>",
+      subject: "New inbox mail",
+      date: Math.floor(Date.now() / 1000),
+    });
+    mockImapFetchMessages.mockImplementation(
+      async (_config: unknown, folder: string, _uids: number[]) => {
+        if (folder === "INBOX") {
+          return createMockImapFetchResult([inboxMsg]);
+        }
+        // Archive full resync: slow bulk of old mail
+        const archived = [1, 2].map((uid) =>
+          createMockImapMessage({
+            uid,
+            folder: "Archive",
+            message_id: `<old-arch-${uid}@test>`,
+            subject: `Old archived ${uid}`,
+            date: Math.floor(Date.now() / 1000) - 86400 * uid,
+          }),
+        );
+        return createMockImapFetchResult(archived);
+      },
+    );
+    mockImapSearchFolder.mockResolvedValue({
+      uids: [1, 2],
+      folder_status: createMockImapFolderStatus({ uidvalidity: 2 }),
+    });
+    return inboxMsg;
+  }
+
+  it("processes INBOX before slow archive folders regardless of server order", async () => {
+    setupInboxNewMailAndArchiveResync();
+
+    await imapDeltaSync("acc-1");
+
+    // INBOX fetch must happen before the Archive full-resync search
+    expect(mockImapFetchMessages.mock.calls[0]![1]).toBe("INBOX");
+    expect(mockImapSearchFolder).toHaveBeenCalledWith(
+      expect.anything(),
+      "Archive",
+      expect.any(String),
+    );
+    expect(mockImapFetchMessages.mock.invocationCallOrder[0]).toBeLessThan(
+      mockImapSearchFolder.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("streams priority-folder mail to the DB before slow folders finish", async () => {
+    setupInboxNewMailAndArchiveResync();
+
+    const result = await imapDeltaSync("acc-1");
+
+    // The INBOX thread is upserted before the Archive resync even starts —
+    // new mail becomes visible immediately instead of waiting for the slow folder.
+    expect(mockUpsertThread).toHaveBeenCalled();
+    expect(mockUpsertThread.mock.invocationCallOrder[0]).toBeLessThan(
+      mockImapSearchFolder.mock.invocationCallOrder[0],
+    );
+
+    // All three messages (1 INBOX + 2 Archive) are stored and returned
+    expect(result.messages).toHaveLength(3);
+    expect(result.messages.map((m) => m.id)).toContain("imap-acc-1-INBOX-101");
+  });
+
+  it("returns empty result and skips sync-state update when nothing new", async () => {
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [], uidvalidity_changed: false },
+    ]);
+
+    const result = await imapDeltaSync("acc-1");
+
+    expect(result.messages).toEqual([]);
+    expect(mockUpsertThread).not.toHaveBeenCalled();
+    expect(mockUpdateAccountSyncState).not.toHaveBeenCalled();
+  });
+
+  it("propagates error when all folders fail and nothing was stored", async () => {
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [101], uidvalidity_changed: false },
+    ]);
+    mockImapFetchMessages.mockRejectedValue(new Error("authentication failed"));
+
+    await expect(imapDeltaSync("acc-1")).rejects.toThrow("All folders failed to sync");
+  });
+
+  it("skips new non-priority folders while lazy sync is on (default)", async () => {
+    // Projects is a user folder with no sync state (new folder); INBOX is
+    // already synced and has one new message.
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+      createMockImapFolder({ path: "Projects", raw_path: "Projects", name: "Projects", exists: 10 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [101], uidvalidity_changed: false },
+    ]);
+    mockImapFetchMessages.mockResolvedValue(
+      createMockImapFetchResult([
+        createMockImapMessage({ uid: 101, folder: "INBOX", message_id: "<lazy-1@test>" }),
+      ]),
+    );
+
+    const result = await imapDeltaSync("acc-1");
+
+    // The lazy folder is untouched: no search, no fetch, no sync state row
+    // (its absence is what keeps it lazy until the user opens it).
+    expect(mockImapSearchFolder).not.toHaveBeenCalled();
+    expect(mockImapFetchMessages).toHaveBeenCalledTimes(1);
+    expect(mockImapFetchMessages.mock.calls[0]![1]).toBe("INBOX");
+    expect(vi.mocked(upsertFolderSyncState)).not.toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "Projects" }),
+    );
+    expect(result.messages.map((m) => m.id)).toEqual(["imap-acc-1-INBOX-101"]);
+  });
+
+  it("syncs new non-priority folders when lazy sync is disabled", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "imap_lazy_sync" ? "false" : null,
+    );
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+      createMockImapFolder({ path: "Projects", raw_path: "Projects", name: "Projects", exists: 10 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [], uidvalidity_changed: false },
+    ]);
+    mockImapSearchFolder.mockResolvedValue({
+      uids: [5],
+      folder_status: createMockImapFolderStatus(),
+    });
+    mockImapFetchMessages.mockResolvedValue(
+      createMockImapFetchResult([
+        createMockImapMessage({ uid: 5, folder: "Projects", message_id: "<lazy-2@test>" }),
+      ]),
+    );
+
+    const result = await imapDeltaSync("acc-1");
+
+    expect(mockImapSearchFolder).toHaveBeenCalledWith(
+      expect.anything(),
+      "Projects",
+      expect.any(String),
+    );
+    expect(mockImapFetchMessages).toHaveBeenCalledWith(expect.anything(), "Projects", [5]);
+    expect(result.messages.map((m) => m.id)).toContain("imap-acc-1-Projects-5");
+  });
+});
+
+describe("syncImapFolderNow", () => {
+  const mockGetAccount = vi.mocked(getAccount);
+  const mockImapListFolders = vi.mocked(imapListFolders);
+  const mockImapSearchFolder = vi.mocked(imapSearchFolder);
+  const mockImapFetchMessages = vi.mocked(imapFetchMessages);
+  const mockUpsertThread = vi.mocked(upsertThread);
+  const mockUpsertFolderSyncState = vi.mocked(upsertFolderSyncState);
+
+  function setupProjectsFolder() {
+    const projects = createMockImapFolder({
+      path: "Projects",
+      raw_path: "Projects",
+      name: "Projects",
+      exists: 10,
+    });
+    mockImapListFolders.mockResolvedValue([projects]);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetAccount.mockResolvedValue(createMockImapAccount({ id: "acc-1" }));
+    invalidateFolderListCache();
+  });
+
+  it("syncs a single folder end to end and marks it synced", async () => {
+    setupProjectsFolder();
+    mockImapSearchFolder.mockResolvedValue({
+      uids: [5, 6],
+      folder_status: createMockImapFolderStatus({ uidvalidity: 7 }),
+    });
+    mockImapFetchMessages.mockResolvedValue(
+      createMockImapFetchResult([
+        createMockImapMessage({ uid: 5, folder: "Projects", message_id: "<now-5@test>" }),
+        createMockImapMessage({ uid: 6, folder: "Projects", message_id: "<now-6@test>" }),
+      ]),
+    );
+    const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+
+    const result = await syncImapFolderNow("acc-1", "Projects");
+
+    expect(result.stored).toBe(2);
+    expect(mockUpsertThread).toHaveBeenCalled();
+    expect(mockUpsertFolderSyncState).toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "Projects", uidvalidity: 7 }),
+    );
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "velo-sync-done" }),
+    );
+  });
+
+  it("dedupes concurrent syncs of the same folder", async () => {
+    setupProjectsFolder();
+    let resolveSearch: (value: { uids: number[]; folder_status: ReturnType<typeof createMockImapFolderStatus> }) => void;
+    const slowSearch = new Promise<{ uids: number[]; folder_status: ReturnType<typeof createMockImapFolderStatus> }>(
+      (resolve) => {
+        resolveSearch = resolve;
+      },
+    );
+    mockImapSearchFolder.mockReturnValue(slowSearch as never);
+    mockImapFetchMessages.mockResolvedValue(
+      createMockImapFetchResult([
+        createMockImapMessage({ uid: 5, folder: "Projects", message_id: "<dedup@test>" }),
+      ]),
+    );
+
+    const first = syncImapFolderNow("acc-1", "Projects");
+    const second = syncImapFolderNow("acc-1", "Projects");
+    resolveSearch!({ uids: [5], folder_status: createMockImapFolderStatus() });
+    const results = await Promise.all([first, second]);
+
+    expect(mockImapSearchFolder).toHaveBeenCalledTimes(1);
+    expect(results[0]).toEqual(results[1]);
+  });
+
+  it("records an empty sync state for folders with no mail", async () => {
+    setupProjectsFolder();
+    mockImapSearchFolder.mockResolvedValue({
+      uids: [],
+      folder_status: createMockImapFolderStatus({ uidvalidity: 9 }),
+    });
+
+    const result = await syncImapFolderNow("acc-1", "Projects");
+
+    expect(result.stored).toBe(0);
+    expect(mockUpsertThread).not.toHaveBeenCalled();
+    expect(mockImapFetchMessages).not.toHaveBeenCalled();
+    expect(mockUpsertFolderSyncState).toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "Projects", uidvalidity: 9, last_uid: 0 }),
+    );
+  });
+
+  it("rejects for non-IMAP accounts", async () => {
+    mockGetAccount.mockResolvedValue(
+      createMockImapAccount({ id: "acc-1", provider: "gmail_api" }),
+    );
+
+    await expect(syncImapFolderNow("acc-1", "Projects")).rejects.toThrow(
+      "not an IMAP account",
+    );
+  });
+
+  it("rejects when the folder does not exist on the server", async () => {
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+
+    await expect(syncImapFolderNow("acc-1", "Nope")).rejects.toThrow(
+      "Folder not found: Nope",
+    );
+  });
+});
+
+describe("imapInitialSync — lazy folder sync", () => {
+  const mockGetAccount = vi.mocked(getAccount);
+  const mockImapListFolders = vi.mocked(imapListFolders);
+  const mockImapSearchFolder = vi.mocked(imapSearchFolder);
+  const mockImapFetchMessages = vi.mocked(imapFetchMessages);
+  const mockUpsertFolderSyncState = vi.mocked(upsertFolderSyncState);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mockGetAccount.mockResolvedValue(createMockImapAccount({ id: "acc-1" }));
+    // clearAllMocks does NOT reset implementations set by earlier tests
+    // (e.g. a "lazy sync disabled" delta test forcing getSetting to "false").
+    vi.mocked(getSetting).mockImplementation(async () => null);
+    invalidateFolderListCache();
+    // Real eager-folder logic (the priority sort can stay identity here —
+    // only the eager filter matters).
+    const actual = await vi.importActual<typeof import("./folderMapper")>("./folderMapper");
+    vi.mocked(isEagerSyncFolder).mockImplementation(
+      actual.isEagerSyncFolder as typeof isEagerSyncFolder,
+    );
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+      createMockImapFolder({ path: "Projects", raw_path: "Projects", name: "Projects", exists: 10 }),
+      createMockImapFolder({ path: "Archive", raw_path: "Archive", name: "Archive", exists: 99 }),
+    ]);
+    mockImapSearchFolder.mockResolvedValue({
+      uids: [1],
+      folder_status: createMockImapFolderStatus(),
+    });
+    mockImapFetchMessages.mockImplementation(
+      async (_config: unknown, folder: string) =>
+        createMockImapFetchResult([
+          createMockImapMessage({ uid: 1, folder, message_id: `<lazy-init-${folder}@test>` }),
+        ]),
+    );
+  });
+
+  it("fetches only eager folders while lazy sync is on (default)", async () => {
+    await imapInitialSync("acc-1", 30);
+
+    // Only INBOX is searched/fetched; Projects and Archive stay lazy (no
+    // sync state row → still picked up on demand later).
+    const searched = mockImapSearchFolder.mock.calls.map((c) => c[1]);
+    expect(searched).toEqual(["INBOX"]);
+    expect(mockUpsertFolderSyncState).toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "INBOX" }),
+    );
+    expect(mockUpsertFolderSyncState).not.toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "Projects" }),
+    );
+  });
+
+  it("fetches every folder when lazy sync is disabled", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "imap_lazy_sync" ? "false" : null,
+    );
+
+    await imapInitialSync("acc-1", 30);
+
+    const searched = mockImapSearchFolder.mock.calls.map((c) => c[1]).sort();
+    expect(searched).toEqual(["Archive", "INBOX", "Projects"]);
+  });
+});
+
+describe("imapDeltaSync — CONDSTORE flag updates", () => {
+  const mockGetAccount = vi.mocked(getAccount);
+  const mockImapListFolders = vi.mocked(imapListFolders);
+  const mockImapDeltaCheck = vi.mocked(imapDeltaCheck);
+  const mockGetAllFolderSyncStates = vi.mocked(getAllFolderSyncStates);
+  const mockImapFetchFlagUpdates = vi.mocked(imapFetchFlagUpdates);
+  const mockGetImapMessagesByUids = vi.mocked(getImapMessagesByUids);
+  const mockUpdateMessageFlags = vi.mocked(updateMessageFlags);
+  const mockUpsertFolderSyncState = vi.mocked(upsertFolderSyncState);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mockGetAccount.mockResolvedValue(createMockImapAccount({ id: "acc-flags" }));
+    vi.mocked(getSetting).mockImplementation(async () => null);
+    invalidateFolderListCache();
+    const actual = await vi.importActual<typeof import("./folderMapper")>("./folderMapper");
+    vi.mocked(sortFoldersBySyncPriority).mockImplementation(
+      actual.sortFoldersBySyncPriority as typeof sortFoldersBySyncPriority,
+    );
+    vi.mocked(isEagerSyncFolder).mockImplementation(
+      actual.isEagerSyncFolder as typeof isEagerSyncFolder,
+    );
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+  });
+
+  it("pulls CHANGEDSINCE flag updates when the mod-sequence advances", async () => {
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-flags", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: 100, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [], uidvalidity_changed: false, exists: 50, highest_modseq: 110 },
+    ]);
+    mockImapFetchFlagUpdates.mockResolvedValue({
+      folder: "INBOX",
+      condstore_supported: true,
+      highest_modseq: 110,
+      updates: [{ uid: 50, is_read: true, is_starred: false, is_draft: false }],
+    });
+    mockGetImapMessagesByUids.mockResolvedValue([
+      { id: "imap-acc-flags-INBOX-50", imap_uid: 50, thread_id: "t1" },
+    ]);
+
+    await imapDeltaSync("acc-flags");
+
+    expect(mockImapFetchFlagUpdates).toHaveBeenCalledWith(
+      expect.anything(),
+      "INBOX",
+      100,
+    );
+    expect(mockUpdateMessageFlags).toHaveBeenCalledWith(
+      "acc-flags",
+      ["imap-acc-flags-INBOX-50"],
+      true,
+      false,
+    );
+    expect(vi.mocked(recomputeThreadFlags)).toHaveBeenCalledWith("acc-flags", "t1");
+    expect(mockUpsertFolderSyncState).toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "INBOX", modseq: 110 }),
+    );
+  });
+
+  it("does not pull flag updates when the server has no mod-sequence support", async () => {
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-flags", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: 100, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [], uidvalidity_changed: false, exists: 50, highest_modseq: null },
+    ]);
+
+    await imapDeltaSync("acc-flags");
+
+    expect(mockImapFetchFlagUpdates).not.toHaveBeenCalled();
+    expect(mockUpdateMessageFlags).not.toHaveBeenCalled();
+  });
+});
+
+describe("imapDeltaSync — expunge reconciliation", () => {
+  const mockGetAccount = vi.mocked(getAccount);
+  const mockImapListFolders = vi.mocked(imapListFolders);
+  const mockImapDeltaCheck = vi.mocked(imapDeltaCheck);
+  const mockGetAllFolderSyncStates = vi.mocked(getAllFolderSyncStates);
+  const mockImapSearchAllUids = vi.mocked(imapSearchAllUids);
+  const mockGetLocalImapMessagesForFolder = vi.mocked(getLocalImapMessagesForFolder);
+  const mockDeleteMessagesByAccountAndIds = vi.mocked(deleteMessagesByAccountAndIds);
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mockGetAccount.mockResolvedValue(createMockImapAccount({ id: "acc-expunge" }));
+    vi.mocked(getSetting).mockImplementation(async () => null);
+    invalidateFolderListCache();
+    const actual = await vi.importActual<typeof import("./folderMapper")>("./folderMapper");
+    vi.mocked(sortFoldersBySyncPriority).mockImplementation(
+      actual.sortFoldersBySyncPriority as typeof sortFoldersBySyncPriority,
+    );
+    vi.mocked(isEagerSyncFolder).mockImplementation(
+      actual.isEagerSyncFolder as typeof isEagerSyncFolder,
+    );
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 3 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-expunge", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [], uidvalidity_changed: false, exists: 3, highest_modseq: null },
+    ]);
+  });
+
+  it("deletes local messages whose UIDs no longer exist on the server", async () => {
+    mockImapSearchAllUids.mockResolvedValue([1, 2, 3]);
+    mockGetLocalImapMessagesForFolder.mockResolvedValue([
+      { id: "imap-acc-expunge-INBOX-1", imap_uid: 1, thread_id: "t1" },
+      { id: "imap-acc-expunge-INBOX-9", imap_uid: 9, thread_id: "t2" },
+    ]);
+
+    await imapDeltaSync("acc-expunge");
+
+    expect(mockDeleteMessagesByAccountAndIds).toHaveBeenCalledWith(
+      "acc-expunge",
+      ["imap-acc-expunge-INBOX-9"],
+    );
+  });
+
+  it("keeps everything when the local UIDs are a subset of the server", async () => {
+    // Fresh account id so the per-folder expunge throttle doesn't skip this test.
+    mockGetAccount.mockResolvedValue(createMockImapAccount({ id: "acc-expunge2" }));
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-expunge2", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapSearchAllUids.mockResolvedValue([1, 2, 3, 9]);
+    mockGetLocalImapMessagesForFolder.mockResolvedValue([
+      { id: "imap-acc-expunge2-INBOX-1", imap_uid: 1, thread_id: "t1" },
+    ]);
+
+    await imapDeltaSync("acc-expunge2");
+
+    expect(mockDeleteMessagesByAccountAndIds).not.toHaveBeenCalled();
   });
 });

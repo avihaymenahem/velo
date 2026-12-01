@@ -199,3 +199,15 @@ export function notifySnoozeReturn(subject: string): void {
     actionTypeId: "default",
   });
 }
+
+/**
+ * Show a notification for an upcoming calendar event.
+ */
+export function notifyEventReminder(summary: string, timeLabel: string): void {
+  if (!notificationsEnabled) return;
+  sendNotification({
+    title: t("Event reminder"),
+    body: `${summary} · ${timeLabel}`,
+    actionTypeId: "default",
+  });
+}

@@ -241,6 +241,39 @@ export async function setThreadLabelPresence(
 }
 
 /**
+ * INBOX threads that carry no user-folder label (folder-* or archive) and have
+ * not been processed by AI auto-filing yet, newest first. Input for the
+ * IMAP auto-file pass: candidates whose mail physically lives on the server in
+ * INBOX, so filing can be done locally by adding a label without any server move.
+ */
+export async function getUnfiledInboxThreads(
+  accountId: string,
+  limit = 20,
+): Promise<{ id: string; subject: string | null; snippet: string | null; fromAddress: string | null }[]> {
+  const db = await getDb();
+  return db.select(
+    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress
+     FROM threads t
+     INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+     LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+     WHERE t.account_id = $1 AND tl.label_id = 'INBOX'
+       AND NOT EXISTS (
+         SELECT 1 FROM thread_labels tf
+         WHERE tf.account_id = t.account_id AND tf.thread_id = t.id
+           AND (tf.label_id LIKE 'folder-%' OR tf.label_id = 'archive')
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM ai_cache c
+         WHERE c.account_id = t.account_id AND c.thread_id = t.id AND c.type = 'auto_file'
+       )
+     ORDER BY t.last_message_at DESC
+     LIMIT $2`,
+    [accountId, limit],
+  );
+}
+
+/**
  * Recompute a thread's denormalized metadata (message count, attachment flag,
  * last message time, subject, snippet) from ALL of its messages in the DB.
  * Incremental sync only holds the messages in the current batch, so recomputing
@@ -285,6 +318,40 @@ export async function recomputeThreadAggregates(
      WHERE account_id = $1 AND id = $2`,
     [accountId, threadId],
   );
+}
+
+/**
+ * Derive a thread's is_read / is_starred from its current message rows and
+ * keep the UNREAD / STARRED pseudo-labels in sync. Used after applying
+ * authoritative server-side flag changes (CONDSTORE) or expunge deletions,
+ * where per-message flags are the source of truth.
+ */
+export async function recomputeThreadFlags(
+  accountId: string,
+  threadId: string,
+): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    `UPDATE threads SET
+       is_read = CASE WHEN EXISTS (
+         SELECT 1 FROM messages m
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id AND m.is_read = 0
+       ) THEN 0 ELSE 1 END,
+       is_starred = CASE WHEN EXISTS (
+         SELECT 1 FROM messages m
+         WHERE m.account_id = threads.account_id AND m.thread_id = threads.id AND m.is_starred = 1
+       ) THEN 1 ELSE 0 END
+     WHERE account_id = $1 AND id = $2`,
+    [accountId, threadId],
+  );
+  const rows = await db.select<{ is_read: number; is_starred: number }[]>(
+    "SELECT is_read, is_starred FROM threads WHERE account_id = $1 AND id = $2",
+    [accountId, threadId],
+  );
+  const row = rows[0];
+  if (!row) return;
+  await setThreadLabelPresence(accountId, threadId, "UNREAD", row.is_read === 0);
+  await setThreadLabelPresence(accountId, threadId, "STARRED", row.is_starred === 1);
 }
 
 export async function getThreadLabelIds(

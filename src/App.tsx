@@ -13,6 +13,7 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
+import { getSearchPreferences } from "./services/search/searchHistory";
 import { useI18nStore } from "./i18n";
 import { useT } from "@/i18n";
 import {
@@ -61,6 +62,10 @@ import {
   startUpdateChecker,
   stopUpdateChecker,
 } from "./services/updateManager";
+import {
+  startEventReminderChecker,
+  stopEventReminderChecker,
+} from "./services/calendar/eventReminderManager";
 import { fetchSendAsAliases } from "./services/gmail/sendAs";
 import { getGmailClient } from "./services/gmail/tokenManager";
 import { invoke } from "@tauri-apps/api/core";
@@ -74,6 +79,7 @@ import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { ImapFetchRangeBanner } from "./components/ui/ImapFetchRangeBanner";
 import { UpdateToast } from "./components/ui/UpdateToast";
+import { Toast } from "./components/ui/Toast";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { SyncProgressBar } from "./components/ui/SyncProgressBar";
 import { aggregateSync, type AccountSyncState } from "./utils/syncProgress";
@@ -308,6 +314,11 @@ export default function App() {
           ui.setEmailSort(savedEmailSort);
         }
 
+        // Restore remembered search scope and sort order
+        const searchPreferences = await getSearchPreferences();
+        useThreadStore.getState().setSearchScope(searchPreferences.scope);
+        useThreadStore.getState().setSearchSort(searchPreferences.sort);
+
         // Restore reduce motion preference
         const savedReduceMotion = await getSetting("reduce_motion");
         if (savedReduceMotion === "true") {
@@ -376,6 +387,7 @@ export default function App() {
         startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
+        startEventReminderChecker();
 
         // Initialize notifications
         await initNotifications();
@@ -416,6 +428,7 @@ export default function App() {
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
+      stopEventReminderChecker();
       stopUpdateChecker();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();
@@ -646,6 +659,7 @@ export default function App() {
       </ErrorBoundary>
       <UndoSendToast />
       <UpdateToast />
+      <Toast />
       <ErrorBoundary name="CommandPalette">
         <CommandPalette
           isOpen={showCommandPalette}

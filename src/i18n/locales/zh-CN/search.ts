@@ -34,6 +34,25 @@ export const search: Record<string, string> = {
   // SearchBar
   "Search... (from: to: has:attachment)": "搜索... (from: to: has:attachment)",
   "Save as Smart Folder": "保存为智能文件夹",
+  "Read status": "阅读状态",
+  "Before a date": "此日期之前",
+  "After a date": "此日期之后",
+  "Navigate: ↑↓ · Insert: Enter · Close: Esc": "↑↓ 选择 · Enter 填入 · Esc 关闭",
+  "Recent searches": "最近搜索",
+  "Clear history": "清除历史",
+  "Remove from history": "从历史中删除",
+  "Operators": "运算符",
+
+  // SearchResultsHeader
+  "Search results": "搜索结果",
+  "All mail": "全部邮件",
+  "All accounts": "所有账户",
+  "Most relevant": "按相关度",
+  "Searching...": "搜索中...",
+  "Last 7 days": "最近 7 天",
+  "Clear filters": "清除筛选",
+  "No senders in these results": "这些结果中没有发件人",
+  "No labels in these results": "这些结果中没有标签",
 
   // ShortcutsHelp
   "Keyboard Shortcuts": "键盘快捷键",

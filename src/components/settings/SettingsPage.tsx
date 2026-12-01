@@ -108,6 +108,7 @@ export function SettingsPage() {
   const [apiSettingsSaved, setApiSettingsSaved] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncPeriodDays, setSyncPeriodDays] = useState("90");
+  const [imapLazySync, setImapLazySync] = useState(true);
   const [blockRemoteImages, setBlockRemoteImages] = useState(true);
   const [phishingDetectionEnabled, setPhishingDetectionEnabled] = useState(true);
   const [phishingSensitivity, setPhishingSensitivity] = useState<"low" | "default" | "high">("default");
@@ -132,6 +133,7 @@ export function SettingsPage() {
   const [aiEnabled, setAiEnabled] = useState(true);
   const [aiAutoCategorize, setAiAutoCategorize] = useState(true);
   const [aiAutoPrioritize, setAiAutoPrioritize] = useState(true);
+  const [aiAutoFile, setAiAutoFile] = useState(false);
   const [aiAutoSummarize, setAiAutoSummarize] = useState(true);
   const [aiKeySaved, setAiKeySaved] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
@@ -266,6 +268,8 @@ export function SettingsPage() {
       if (phishingSens === "low" || phishingSens === "high") setPhishingSensitivity(phishingSens);
       const syncDays = await getSetting("sync_period_days");
       setSyncPeriodDays(syncDays ?? "90");
+      const lazySync = await getSetting("imap_lazy_sync");
+      setImapLazySync(lazySync !== "false");
 
       // Load autostart state
       try {
@@ -310,6 +314,8 @@ export function SettingsPage() {
       setAiAutoCategorize(aiCat !== "false");
       const aiPrio = await getSetting("ai_auto_prioritize");
       setAiAutoPrioritize(aiPrio !== "false");
+      const aiFile = await getSetting("ai_auto_file");
+      setAiAutoFile(aiFile === "true");
       const aiSum = await getSetting("ai_auto_summarize");
       setAiAutoSummarize(aiSum !== "false");
       const aiDraft = await getSetting("ai_auto_draft_enabled");
@@ -1143,6 +1149,16 @@ export function SettingsPage() {
                         <option value="365">{t("Last 1 year")}</option>
                       </select>
                     </SettingRow>
+                    <ToggleRow
+                      label={t("Lazy folder sync (IMAP)")}
+                      description={t("Only INBOX, Sent, Drafts and Junk sync automatically; other folders sync when you open them")}
+                      checked={imapLazySync}
+                      onToggle={async () => {
+                        const newVal = !imapLazySync;
+                        setImapLazySync(newVal);
+                        await setSetting("imap_lazy_sync", newVal ? "true" : "false");
+                      }}
+                    />
                     <p className="text-xs text-text-tertiary">
                       {t("Only this time range is fetched on the first sync; later syncs only fetch new mail. Changes apply on the next full resync.")}
                     </p>
@@ -1697,6 +1713,16 @@ export function SettingsPage() {
                         const newVal = !aiAutoPrioritize;
                         setAiAutoPrioritize(newVal);
                         await setSetting("ai_auto_prioritize", newVal ? "true" : "false");
+                      }}
+                    />
+                    <ToggleRow
+                      label={t("Auto-file inbox (IMAP folders)")}
+                      description={t("Let AI assign new inbox threads to your IMAP folders — local labels only, mail is never moved on the server")}
+                      checked={aiAutoFile}
+                      onToggle={async () => {
+                        const newVal = !aiAutoFile;
+                        setAiAutoFile(newVal);
+                        await setSetting("ai_auto_file", newVal ? "true" : "false");
                       }}
                     />
                     <ToggleRow

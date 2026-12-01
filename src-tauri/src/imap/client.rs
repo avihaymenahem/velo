@@ -1,4 +1,7 @@
-use async_imap::{types::Flag, Authenticator, Client, Session};
+use async_imap::{
+    types::{Flag, Mailbox},
+    Authenticator, Client, Session,
+};
 use base64::Engine;
 use futures::StreamExt;
 use mail_parser::{MessageParser, MimeHeaders};
@@ -234,10 +237,7 @@ pub async fn fetch_messages(
     folder: &str,
     uid_range: &str,
 ) -> Result<ImapFetchResult, String> {
-    let mailbox = tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
-        .await
-        .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
+    let mailbox = select_mailbox(session, folder).await?;
 
     let folder_status = ImapFolderStatus {
         uidvalidity: mailbox.uid_validity.unwrap_or(0),
@@ -678,6 +678,26 @@ pub async fn fetch_raw_message(
     Ok(String::from_utf8_lossy(raw).to_string())
 }
 
+/// SELECT a mailbox preferring CONDSTORE (RFC 7162) so the returned
+/// `Mailbox` carries `highest_modseq`. Falls back to a plain SELECT when the
+/// server rejects the `(CONDSTORE)` parameter (older servers return BAD/NO).
+async fn select_mailbox(session: &mut ImapSession, folder: &str) -> Result<Mailbox, String> {
+    match tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select_condstore(folder)).await {
+        Ok(Ok(m)) => Ok(m),
+        Ok(Err(e)) => {
+            log::debug!("CONDSTORE SELECT {folder} unsupported ({e}); falling back to plain SELECT");
+            tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
+                .await
+                .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
+                .map_err(|e| format!("SELECT {folder} failed: {e}"))
+        }
+        Err(_) => Err(format!(
+            "SELECT {folder} timed out after {}s — check your server settings or network connection",
+            IMAP_CMD_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// Check multiple folders for new UIDs in a single IMAP session.
 ///
 /// For each folder: SELECT, compare UIDVALIDITY, UID SEARCH for new messages.
@@ -690,19 +710,17 @@ pub async fn delta_check_folders(
     let mut results = Vec::with_capacity(folders.len());
 
     for req in folders {
-        let mailbox = match tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(&req.folder)).await {
-            Ok(Ok(m)) => m,
-            Ok(Err(e)) => {
-                log::warn!("delta_check: SELECT {} failed: {e}", req.folder);
-                continue;
-            }
-            Err(_) => {
-                log::warn!("delta_check: SELECT {} timed out after {}s", req.folder, IMAP_CMD_TIMEOUT.as_secs());
+        let mailbox = match select_mailbox(session, &req.folder).await {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("delta_check: {}", e);
                 continue;
             }
         };
 
         let current_uidvalidity = mailbox.uid_validity.unwrap_or(0);
+        let highest_modseq = mailbox.highest_modseq;
+        let exists = mailbox.exists;
         let uidvalidity_changed = req.uidvalidity != 0 && current_uidvalidity != req.uidvalidity;
 
         if uidvalidity_changed {
@@ -711,6 +729,8 @@ pub async fn delta_check_folders(
                 uidvalidity: current_uidvalidity,
                 new_uids: vec![],
                 uidvalidity_changed: true,
+                exists,
+                highest_modseq,
             });
             continue;
         }
@@ -738,10 +758,88 @@ pub async fn delta_check_folders(
             uidvalidity: current_uidvalidity,
             new_uids,
             uidvalidity_changed: false,
+            exists,
+            highest_modseq,
         });
     }
 
     Ok(results)
+}
+
+/// Fetch flag changes since `since_modseq` using CONDSTORE (RFC 4551/7162).
+///
+/// Sends `UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE <modseq>)` so the server only
+/// returns messages whose flags (Seen/Flagged/Draft) changed after `modseq`.
+/// When the server does not report HIGHESTMODSEQ (CONDSTORE unsupported) it
+/// returns `condstore_supported: false` and no updates, letting the caller fall
+/// back gracefully.
+pub async fn fetch_flag_updates(
+    session: &mut ImapSession,
+    folder: &str,
+    since_modseq: u64,
+) -> Result<FlagUpdateResult, String> {
+    let mailbox = select_mailbox(session, folder).await?;
+    let highest_modseq = mailbox.highest_modseq;
+
+    if highest_modseq.is_none() {
+        return Ok(FlagUpdateResult {
+            folder: folder.to_string(),
+            updates: vec![],
+            highest_modseq: None,
+            condstore_supported: false,
+        });
+    }
+
+    let query = format!("(UID FLAGS) (CHANGEDSINCE {since_modseq})");
+    let raw_fetches = tokio::time::timeout(IMAP_FETCH_TIMEOUT, async {
+        let stream = session
+            .uid_fetch("1:*", &query)
+            .await
+            .map_err(|e| format!("UID FETCH {folder} CHANGEDSINCE {since_modseq} failed: {e}"))?;
+        Ok::<_, String>(stream.collect::<Vec<_>>().await)
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "UID FETCH {folder} CHANGEDSINCE timed out after {}s — check your server settings or network connection",
+            IMAP_FETCH_TIMEOUT.as_secs()
+        )
+    })??;
+
+    let mut updates = Vec::new();
+    for r in raw_fetches {
+        let fetch = match r {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!("flag update fetch error in {folder}: {e}");
+                continue;
+            }
+        };
+        let uid = match fetch.uid {
+            Some(u) => u,
+            None => continue,
+        };
+        let flags: Vec<_> = fetch.flags().collect();
+        updates.push(FlagUpdate {
+            uid,
+            is_read: flags.iter().any(|f| matches!(f, Flag::Seen)),
+            is_starred: flags.iter().any(|f| matches!(f, Flag::Flagged)),
+            is_draft: flags.iter().any(|f| matches!(f, Flag::Draft)),
+        });
+    }
+
+    log::info!(
+        "IMAP flag updates {folder}: {} changed since modseq {since_modseq} (highest_modseq={:?})",
+        updates.len(),
+        highest_modseq,
+    );
+
+    Ok(FlagUpdateResult {
+        folder: folder.to_string(),
+        updates,
+        highest_modseq,
+        condstore_supported: true,
+    })
 }
 
 /// Search a folder: SELECT → UID SEARCH, returning UIDs and folder status without fetching bodies.
@@ -754,10 +852,7 @@ pub async fn search_folder(
     since_date: Option<String>,
 ) -> Result<ImapFolderSearchResult, String> {
     // SELECT the folder
-    let mailbox = tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
-        .await
-        .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
+    let mailbox = select_mailbox(session, folder).await?;
 
     let folder_status = ImapFolderStatus {
         uidvalidity: mailbox.uid_validity.unwrap_or(0),
@@ -807,10 +902,7 @@ pub async fn sync_folder(
     since_date: Option<String>,
 ) -> Result<ImapFolderSyncResult, String> {
     // SELECT the folder
-    let mailbox = tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
-        .await
-        .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
+    let mailbox = select_mailbox(session, folder).await?;
 
     let folder_status = ImapFolderStatus {
         uidvalidity: mailbox.uid_validity.unwrap_or(0),

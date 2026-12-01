@@ -203,6 +203,8 @@ async function syncCalendarForAccount(accountId: string): Promise<void> {
             etag: event.etag,
             icalData: event.icalData,
             uid: event.uid,
+            rrule: event.rrule,
+            reminderMinutes: event.reminderMinutes,
           });
         }
 
@@ -270,6 +272,8 @@ async function syncAccountInternal(accountId: string): Promise<void> {
     //    accident).
     // 2. Let the AI refine those rule categories (no-op without an AI provider).
     // 3. Classify processing priority.
+    // 4. IMAP only: AI auto-file new inbox threads into user folders
+    //    (local labels only — never moves server mail; `ai_auto_file` setting).
     const repairStep =
       account.provider === "imap"
         ? import("@/services/imap/repairThreads").then(({ repairImapThreadsIfNeeded }) =>
@@ -284,6 +288,13 @@ async function syncAccountInternal(accountId: string): Promise<void> {
       .then(({ categorizeNewThreads }) => categorizeNewThreads(accountId))
       .then(() => import("@/services/priority/prioritizeManager"))
       .then(({ prioritizeNewThreads }) => prioritizeNewThreads(accountId))
+      .then(async () => {
+        if (account.provider === "imap") {
+          await import("@/services/imap/autoFileService").then(({ autoFileNewThreads }) =>
+            autoFileNewThreads(accountId),
+          );
+        }
+      })
       .catch((err) => console.error("Post-sync AI pass failed:", err));
 
     // Sync calendar alongside email (non-blocking — calendar errors don't affect email sync)

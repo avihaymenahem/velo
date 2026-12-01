@@ -530,3 +530,131 @@ describe("round-trip: generateVEvent -> parseVEvent", () => {
     expect(parsed.location).toBe("Building A; Room 3, Floor 2");
   });
 });
+
+describe("generateVEvent recurrence and reminders", () => {
+  it("emits an RRULE line when recurrence is set", () => {
+    const event: CreateEventInput = {
+      summary: "Weekly sync",
+      startTime: "2025-06-20T14:00:00Z",
+      endTime: "2025-06-20T15:00:00Z",
+      recurrence: "FREQ=WEEKLY",
+    };
+
+    const result = generateVEvent(event);
+
+    expect(result).toContain("RRULE:FREQ=WEEKLY");
+  });
+
+  it("omits RRULE when recurrence is empty", () => {
+    const event: CreateEventInput = {
+      summary: "One-off",
+      startTime: "2025-06-20T14:00:00Z",
+      endTime: "2025-06-20T15:00:00Z",
+      recurrence: "",
+    };
+
+    expect(generateVEvent(event)).not.toContain("RRULE");
+  });
+
+  it("emits a VALARM block when reminderMinutes is positive", () => {
+    const event: CreateEventInput = {
+      summary: "With reminder",
+      startTime: "2025-06-20T14:00:00Z",
+      endTime: "2025-06-20T15:00:00Z",
+      reminderMinutes: 15,
+    };
+
+    const result = generateVEvent(event);
+
+    expect(result).toContain("BEGIN:VALARM");
+    expect(result).toContain("ACTION:DISPLAY");
+    expect(result).toContain("TRIGGER:-PT15M");
+    expect(result).toContain("END:VALARM");
+  });
+
+  it("omits VALARM when reminderMinutes is 0 or missing", () => {
+    const base: CreateEventInput = {
+      summary: "No reminder",
+      startTime: "2025-06-20T14:00:00Z",
+      endTime: "2025-06-20T15:00:00Z",
+    };
+
+    expect(generateVEvent(base)).not.toContain("VALARM");
+    expect(generateVEvent({ ...base, reminderMinutes: 0 })).not.toContain("VALARM");
+  });
+});
+
+describe("parseVEvent RRULE and VALARM", () => {
+  it("parses RRULE outside a VALARM", () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:rrule-1",
+      "DTSTART:20250620T140000Z",
+      "DTEND:20250620T150000Z",
+      "RRULE:FREQ=DAILY;INTERVAL=2",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const parsed = parseVEvent(ics);
+
+    expect(parsed.rrule).toBe("FREQ=DAILY;INTERVAL=2");
+  });
+
+  it("extracts reminderMinutes from a VALARM TRIGGER", () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:alarm-1",
+      "DTSTART:20250620T140000Z",
+      "DTEND:20250620T150000Z",
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "DESCRIPTION:Reminder",
+      "TRIGGER:-PT30M",
+      "END:VALARM",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const parsed = parseVEvent(ics);
+
+    expect(parsed.reminderMinutes).toBe(30);
+  });
+
+  it("handles composite TRIGGER durations like -P1DT2H30M", () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:alarm-2",
+      "DTSTART:20250620T140000Z",
+      "DTEND:20250620T150000Z",
+      "BEGIN:VALARM",
+      "ACTION:DISPLAY",
+      "TRIGGER:-P1DT2H30M",
+      "END:VALARM",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    // 1 day + 2 hours + 30 minutes = 1590 minutes
+    expect(parseVEvent(ics).reminderMinutes).toBe(1590);
+  });
+
+  it("round-trips generateVEvent output including recurrence and reminder", () => {
+    const event: CreateEventInput = {
+      summary: "Round trip",
+      startTime: "2025-06-20T14:00:00Z",
+      endTime: "2025-06-20T15:00:00Z",
+      recurrence: "FREQ=MONTHLY",
+      reminderMinutes: 45,
+    };
+
+    const parsed = parseVEvent(generateVEvent(event));
+
+    expect(parsed.rrule).toBe("FREQ=MONTHLY");
+    expect(parsed.reminderMinutes).toBe(45);
+    expect(parsed.summary).toBe("Round trip");
+  });
+});

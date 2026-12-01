@@ -155,7 +155,7 @@ All business logic lives in `src/services/` as plain async functions (except `Gm
 | `db/` | SQLite queries (34 files), migrations, FTS5 search |
 | `email/` | EmailProvider abstraction, provider factory, Gmail/IMAP adapters. IMAP adapter implements move semantics: server move + local row delete (delta sync re-imports the copy under its new UID); `addLabel` maps folder labels to real moves, `removeLabel` is a no-op |
 | `gmail/` | Gmail client, token management, sync engine |
-| `imap/` | IMAP sync, folder-to-label mapping, auto-discovery + Chinese provider quick-pick presets (`providerPresets`), login error hints (`errorHints.ts`), Tauri command wrappers |
+| `imap/` | IMAP sync, folder-to-label mapping with sync-priority tiers (INBOX first, streamed per-folder delta commits), lazy on-demand folder sync (`lazySync.ts`, `syncImapFolderNow`), AI auto-filing into folder labels (`autoFileService.ts`, local labels only), auto-discovery + Chinese provider quick-pick presets (`providerPresets`), login error hints (`errorHints.ts`), Tauri command wrappers |
 | `threading/` | JWZ threading algorithm for IMAP message grouping |
 | `ai/` | AI service with built-in providers plus custom OpenAI-compatible provider (selectable models; magpie-gateway preset with model-list fetching) and a separate local Jet decision provider (`jet-0.6b`) for fast categorization, priority triage and smart-label matching with cloud fallback, daily digest, Ask Inbox, writing style analysis, auto-drafts, task extraction |
 | `google/` | Google Calendar API |

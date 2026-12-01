@@ -35,6 +35,7 @@ const FEATURE_LABELS: Record<AiFeature, string> = {
   auto_prioritize: "Auto-prioritize inbox",
   daily_digest: "Daily digest",
   smart_label: "Smart label matching",
+  calendar_parse: "Calendar quick add",
 };
 
 const LEVEL_LABELS: Record<DataLevel, string> = {

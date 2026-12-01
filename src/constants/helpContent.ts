@@ -25,6 +25,7 @@ import {
   Keyboard,
   Command,
   FolderSearch,
+  FolderSync,
   Filter,
   Zap,
   Star,
@@ -893,6 +894,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         relatedSettingsTab: "ai",
       },
       {
+        id: "ai-auto-file",
+        icon: FolderInput,
+        title: "AI auto-file (IMAP)",
+        summary: "AI files new inbox mail into your IMAP folders — labels only.",
+        description:
+          "For IMAP accounts, AI can look at each new inbox conversation and add the matching folder label (Projects, Receipts, Travel…), so your inbox stays clean without rules. It only ever adds a local label — your mail is never moved on the server, so removing the label fully undoes it. Matching runs on the local Jet model first, with your configured chat AI as fallback, and each conversation is only processed once.",
+        tips: [
+          { text: "Turn it on in Settings > AI > Auto-file inbox (IMAP folders)." },
+          { text: "Only local labels are applied — nothing is moved on the server." },
+          { text: "Removing the label from a thread puts it right back, with no server round-trip." },
+          { text: "Works best when your folder names describe their content (Projects, Invoices…)." },
+        ],
+        relatedSettingsTab: "ai",
+      },
+      {
         id: "custom-ai-provider",
         icon: Server,
         title: "Custom AI provider",
@@ -1095,17 +1111,58 @@ export const HELP_CATEGORIES: HelpCategory[] = [
       {
         id: "calendar-integration",
         icon: Calendar,
-        title: "Google Calendar integration",
-        summary: "View and manage your calendar alongside email.",
+        title: "Calendar integration",
+        summary: "View and manage Google Calendar and CalDAV events alongside email.",
         description:
-          "Access your Google Calendar directly from the sidebar. Switch between day, week, and month views. See all your events with color-coded calendar support (if you have multiple Google calendars). Create new events directly from the app without switching to a browser. The calendar uses the same Google account as your email and refreshes automatically. Navigate between dates with the toolbar controls.",
+          "Access your calendars directly from the sidebar — Google Calendar accounts work out of the box with the same OAuth as your email, and any account can connect a CalDAV server in Settings → Accounts. All calendars merge into one view, each with its own color. The current view and date live in the URL, so you can bookmark or navigate back and forth. Events refresh automatically in the background.",
         tips: [
           { text: "Open Calendar from the sidebar navigation." },
-          { text: "Switch between Day, Week, and Month views from the toolbar." },
-          { text: "Click on a time slot to create a new event." },
-          { text: "Supports multiple Google calendars with color coding." },
-          { text: "Calendar uses the same Google OAuth as your email." },
+          { text: "Switch between Day, Week, and Month views from the toolbar.", shortcut: "d / w / m" },
+          { text: "Tick calendars on or off in the left rail to control what is shown." },
+          { text: "Choose which calendar new events are written to at the bottom of the left rail." },
           { text: "Events refresh automatically in the background." },
+        ],
+      },
+      {
+        id: "calendar-views",
+        icon: CalendarClock,
+        title: "Day, week and month views",
+        summary: "Timed events, overlap layout, current-time line, drag and drop.",
+        description:
+          "Week and day views position every event at its real start time with its length shown to scale, and overlapping events sit side by side. A red line marks the current time and the view scrolls to it automatically. In the month view, multi-day and all-day events span across days as bars, and days with more events than fit show a '+N more' link that opens the full day list. Drag on empty space to create an event, drag a block to move it, or drag its bottom edge to change its duration — all snapping to 15 minutes.",
+        tips: [
+          { text: "Go to today", shortcut: "t" },
+          { text: "Move to the previous or next period", shortcut: "← / →" },
+          { text: "Click a day header in week view to zoom into that day." },
+          { text: "Use the mini month calendar in the left rail to jump to any date." },
+          { text: "Changes are applied instantly and synced to the server right after." },
+        ],
+      },
+      {
+        id: "calendar-quick-add",
+        icon: Wand2,
+        title: "Quick add and natural language events",
+        summary: "Click empty space for a fast form, or describe the event in plain language.",
+        description:
+          "Clicking or dragging on empty calendar space opens a compact quick-create popover with just title, time, and calendar — press More options for the full form with all-day, repeat, reminders, location, and attendees (with autocomplete from your contacts). The toolbar also accepts natural language: type things like 'Friday 3pm coffee with Wei' and press Enter — AI parses it into a pre-filled event form that you confirm before saving. Editing an event shows the same form, and deleting offers an undo.",
+        tips: [
+          { text: "Create a new event", shortcut: "n" },
+          { text: "Press Enter in the quick-create popover to save without touching the mouse." },
+          { text: "Natural-language quick add goes through the AI privacy gate like every other AI feature — see Settings → AI." },
+          { text: "Recurring events can be daily, weekly, monthly, or yearly." },
+        ],
+      },
+      {
+        id: "calendar-email-link",
+        icon: MailPlus,
+        title: "Email and calendar together",
+        summary: "Turn emails and .ics invites into calendar events, with reminders.",
+        description:
+          "Calendar invitations attached to emails (.ics files) show an 'Add to calendar' button that parses the invitation and opens it as a pre-filled event form — pick the calendar and save. Any email can also become an event: the toolbar button in the reading pane uses the subject as title and the sender as attendee. Events with a reminder fire an OS notification a few minutes before they start, so meeting invites you accept here actually remind you.",
+        tips: [
+          { text: "Look for 'Add to calendar' on .ics attachments." },
+          { text: "Use the calendar button above an email to schedule it as an event." },
+          { text: "Reminders can be set from 5 minutes up to a day before the event." },
         ],
       },
     ],
@@ -1399,6 +1456,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Background sync runs every 60 seconds automatically." },
           { text: "Manual sync is useful when you're expecting a new email." },
         ],
+      },
+      {
+        id: "lazy-folder-sync",
+        icon: FolderSync,
+        title: "Lazy folder sync (IMAP)",
+        summary: "Big IMAP folders sync on first open, not all at once.",
+        description:
+          "IMAP accounts sync the folders that carry live mail — INBOX, Sent, Drafts, and Junk — first, and show every other folder in the sidebar without fetching its mail up front. The first time you open such a folder, its mail is fetched then; right-clicking a folder and choosing \"Sync this folder\" does the same on demand. Once a folder has synced, it joins the normal 60-second delta sync like any other.",
+        tips: [
+          { text: "Open a folder (or right-click → \"Sync this folder\") to fetch its mail." },
+          { text: "INBOX, Sent, Drafts, and Junk always sync automatically." },
+          { text: "While searching, a hint shows how many folders aren't synced yet — use \"Sync all folders\" there to fetch the rest in one go." },
+          { text: "Prefer fetching everything up front? Turn it off in Settings > General > Lazy folder sync." },
+        ],
+        relatedSettingsTab: "general",
       },
       {
         id: "offline-mode",

@@ -51,6 +51,15 @@ export const constants: Record<string, string> = {
   "Show keyboard shortcuts": "显示键盘快捷键",
   "Sync current folder": "同步当前文件夹",
 
+  // --- Calendar shortcuts ---
+  "Calendar: go to today": "日历：回到今天",
+  "Calendar: previous period": "日历：上一时间段",
+  "Calendar: next period": "日历：下一时间段",
+  "Calendar: switch to day view": "日历：切换到日视图",
+  "Calendar: switch to week view": "日历：切换到周视图",
+  "Calendar: switch to month view": "日历：切换到月视图",
+  "Calendar: create event": "日历：新建事件",
+
   // --- Color theme names (src/constants/themes.ts) ---
   "Indigo": "靛蓝",
   "Rose": "玫瑰红",

@@ -4,9 +4,13 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import { getAttachmentsForMessage, type DbAttachment } from "@/services/db/attachments";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { Modal } from "@/components/ui/Modal";
-import { Download, Eye } from "lucide-react";
+import { Download, Eye, CalendarPlus, Loader2 } from "lucide-react";
 import { formatFileSize, isImage, isPdf, isText, canPreview, getFileIcon } from "@/utils/fileTypeHelpers";
 import { useT } from "@/i18n";
+import { isIcsAttachment, loadIcsDraft } from "@/services/calendar/icsImport";
+import { useCalendarStore } from "@/stores/calendarStore";
+import { showToast } from "@/stores/toastStore";
+import { router } from "@/router";
 
 /** Dedup attachments by filename+size (content-based) */
 function dedup(attachments: DbAttachment[]): DbAttachment[] {
@@ -29,6 +33,26 @@ interface AttachmentListProps {
 export function AttachmentList({ accountId, messageId, attachments, referencedCids }: AttachmentListProps) {
   const t = useT();
   const [preview, setPreview] = useState<DbAttachment | null>(null);
+  const [icsBusyId, setIcsBusyId] = useState<string | null>(null);
+
+  const handleAddToCalendar = async (att: DbAttachment) => {
+    if (!att.gmail_attachment_id || icsBusyId) return;
+    setIcsBusyId(att.id);
+    try {
+      const draft = await loadIcsDraft(accountId, messageId, att);
+      if (!draft) {
+        showToast(t("Could not read calendar invite"), { tone: "error" });
+        return;
+      }
+      useCalendarStore.getState().openFullCreate(draft);
+      router.navigate({ to: "/calendar" });
+    } catch (err) {
+      console.error("Failed to import .ics:", err);
+      showToast(t("Could not read calendar invite"), { tone: "error" });
+    } finally {
+      setIcsBusyId(null);
+    }
+  };
 
   // Filter out CID images rendered in the email body and true inline parts, then dedup
   const fileAttachments = dedup(attachments.filter((a) => {
@@ -48,23 +72,58 @@ export function AttachmentList({ accountId, messageId, attachments, referencedCi
           {t(fileAttachments.length === 1 ? "{count} attachment" : "{count} attachments", { count: fileAttachments.length })}
         </div>
         <div className="flex flex-wrap gap-2">
-          {fileAttachments.map((att) => (
-            <button
-              key={att.id}
-              onClick={() => setPreview(att)}
-              className="flex items-center gap-2 px-3 py-1.5 text-xs rounded-md border border-border-primary hover:bg-bg-hover transition-colors"
-            >
-              <span className="text-text-tertiary">{getFileIcon(att.mime_type)}</span>
-              <span className="text-text-secondary truncate max-w-[200px]">
-                {att.filename ?? t("Unnamed")}
-              </span>
-              {att.size != null && (
-                <span className="text-text-tertiary whitespace-nowrap">
-                  {formatFileSize(att.size)}
+          {fileAttachments.map((att) => {
+            if (isIcsAttachment(att)) {
+              return (
+                <div key={att.id} className="flex items-stretch rounded-md border border-border-primary overflow-hidden">
+                  <button
+                    onClick={() => setPreview(att)}
+                    className="flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-bg-hover transition-colors"
+                  >
+                    <span className="text-text-tertiary">{getFileIcon(att.mime_type)}</span>
+                    <span className="text-text-secondary truncate max-w-[200px]">
+                      {att.filename ?? t("Unnamed")}
+                    </span>
+                    {att.size != null && (
+                      <span className="text-text-tertiary whitespace-nowrap">
+                        {formatFileSize(att.size)}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => handleAddToCalendar(att)}
+                    disabled={icsBusyId === att.id || !att.gmail_attachment_id}
+                    title={t("Add to calendar")}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-accent bg-accent/10 hover:bg-accent/20 transition-colors disabled:opacity-50 border-l border-border-primary"
+                  >
+                    {icsBusyId === att.id ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <CalendarPlus size={13} />
+                    )}
+                    {t("Add to calendar")}
+                  </button>
+                </div>
+              );
+            }
+            return (
+              <button
+                key={att.id}
+                onClick={() => setPreview(att)}
+                className="flex items-center gap-2 px-3 py-1.5 text-xs rounded-md border border-border-primary hover:bg-bg-hover transition-colors"
+              >
+                <span className="text-text-tertiary">{getFileIcon(att.mime_type)}</span>
+                <span className="text-text-secondary truncate max-w-[200px]">
+                  {att.filename ?? t("Unnamed")}
                 </span>
-              )}
-            </button>
-          ))}
+                {att.size != null && (
+                  <span className="text-text-tertiary whitespace-nowrap">
+                    {formatFileSize(att.size)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 

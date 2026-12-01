@@ -102,10 +102,10 @@ describe("AiPrivacySettings", () => {
     expect(screen.getByText("Ask Inbox")).toBeTruthy();
     expect(screen.getByText("Auto-categorize inbox")).toBeTruthy();
     const selects = await screen.findAllByRole("combobox");
-    expect(selects.length).toBe(14); // global + 13 features
+    expect(selects.length).toBe(15); // global + 14 features
     expect(screen.getAllByText("Default: L0 · Metadata only").length).toBe(3);
     expect(screen.getAllByText("Default: L1 · Redacted body").length).toBe(8);
-    expect(screen.getAllByText("Default: L2 · Full body").length).toBe(2);
+    expect(screen.getAllByText("Default: L2 · Full body").length).toBe(3);
   });
 
   it("saves the global level and reflects it in feature defaults", async () => {
@@ -116,7 +116,7 @@ describe("AiPrivacySettings", () => {
     fireEvent.click(screen.getByRole("button", { name: /Per-Feature Levels/ }));
     await screen.findAllByRole("combobox");
     await waitFor(() =>
-      expect(screen.getAllByText("Default: L2 · Full body").length).toBe(13),
+      expect(screen.getAllByText("Default: L2 · Full body").length).toBe(14),
     );
   });
 

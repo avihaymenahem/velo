@@ -5,6 +5,10 @@ import {
   getSyncableFolders,
   syncFoldersToLabels,
   isInboxSubfolder,
+  getFolderSyncPriority,
+  isEagerSyncFolder,
+  sortFoldersBySyncPriority,
+  EAGER_SYNC_PRIORITY_MAX,
 } from "./folderMapper";
 import { createMockImapFolder } from "@/test/mocks";
 import type { ImapFolder } from "./tauriCommands";
@@ -353,5 +357,115 @@ describe("syncFoldersToLabels", () => {
     expect(upsertLabel).toHaveBeenCalledWith(
       expect.objectContaining({ id: "UNREAD", accountId: "acct-1", type: "system" }),
     );
+  });
+});
+
+describe("getFolderSyncPriority", () => {
+  it("assigns tier 0 to INBOX (special-use flag)", () => {
+    const folder = createMockImapFolder({ path: "INBOX", raw_path: "INBOX", special_use: "\\Inbox" });
+    expect(getFolderSyncPriority(folder)).toBe(0);
+  });
+
+  it("assigns tier 0 to INBOX by well-known name when no special-use flag", () => {
+    const folder = createMockImapFolder({ path: "收件箱", raw_path: "收件箱", name: "收件箱", special_use: null });
+    expect(getFolderSyncPriority(folder)).toBe(0);
+  });
+
+  it("assigns tier 0 to INBOX subfolders", () => {
+    const folder = createMockImapFolder({ path: "INBOX/Work", raw_path: "INBOX/Work", name: "Work" });
+    expect(getFolderSyncPriority(folder)).toBe(0);
+  });
+
+  it("assigns tier 1 to Sent / Drafts / Junk (live conversation folders)", () => {
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Sent", raw_path: "Sent", special_use: "\\Sent" })),
+    ).toBe(1);
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Drafts", raw_path: "Drafts", special_use: "\\Drafts" })),
+    ).toBe(1);
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Junk", raw_path: "Junk", special_use: "\\Junk" })),
+    ).toBe(1);
+  });
+
+  it("assigns tier 1 to well-known names without special-use flags", () => {
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "已发送", raw_path: "已发送", name: "已发送" })),
+    ).toBe(1);
+  });
+
+  it("assigns tier 2 to user folders", () => {
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Projects", raw_path: "Projects", name: "Projects" })),
+    ).toBe(2);
+  });
+
+  it("assigns tier 3 to Trash and Archive", () => {
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Trash", raw_path: "Trash", special_use: "\\Trash" })),
+    ).toBe(3);
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Archives", raw_path: "Archives", special_use: "\\Archive" })),
+    ).toBe(3);
+  });
+
+  it("assigns tier 4 to virtual special-use folders that mirror other folders", () => {
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "Flagged", raw_path: "Flagged", special_use: "\\Flagged" })),
+    ).toBe(4);
+    expect(
+      getFolderSyncPriority(createMockImapFolder({ path: "All Mail", raw_path: "All Mail", special_use: "\\All" })),
+    ).toBe(4);
+  });
+});
+
+describe("isEagerSyncFolder", () => {
+  it("returns true for tiers up to EAGER_SYNC_PRIORITY_MAX (INBOX/Sent/Drafts/Junk)", () => {
+    expect(EAGER_SYNC_PRIORITY_MAX).toBe(1);
+    expect(isEagerSyncFolder(createMockImapFolder({ path: "INBOX", raw_path: "INBOX" }))).toBe(true);
+    expect(isEagerSyncFolder(createMockImapFolder({ path: "Sent", raw_path: "Sent", special_use: "\\Sent" }))).toBe(true);
+  });
+
+  it("returns false for user, archive, and virtual folders", () => {
+    expect(isEagerSyncFolder(createMockImapFolder({ path: "Projects", raw_path: "Projects", name: "Projects" }))).toBe(false);
+    expect(isEagerSyncFolder(createMockImapFolder({ path: "Trash", raw_path: "Trash", name: "Trash", special_use: "\\Trash" }))).toBe(false);
+    expect(isEagerSyncFolder(createMockImapFolder({ path: "Flagged", raw_path: "Flagged", name: "Flagged", special_use: "\\Flagged" }))).toBe(false);
+  });
+});
+
+describe("sortFoldersBySyncPriority", () => {
+  it("sorts INBOX first, live folders next, slow folders last", () => {
+    const folders = [
+      createMockImapFolder({ path: "Trash", raw_path: "Trash", name: "Trash", special_use: "\\Trash" }),
+      createMockImapFolder({ path: "Archive2023", raw_path: "Archive2023", name: "Archive2023" }),
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", name: "INBOX", special_use: "\\Inbox" }),
+      createMockImapFolder({ path: "Sent", raw_path: "Sent", name: "Sent", special_use: "\\Sent" }),
+    ];
+
+    const sorted = sortFoldersBySyncPriority(folders);
+    expect(sorted.map((f) => f.path)).toEqual(["INBOX", "Sent", "Archive2023", "Trash"]);
+  });
+
+  it("is stable within the same tier", () => {
+    const folders = [
+      createMockImapFolder({ path: "Zeta", raw_path: "Zeta", name: "Zeta" }),
+      createMockImapFolder({ path: "Alpha", raw_path: "Alpha", name: "Alpha" }),
+      createMockImapFolder({ path: "Mid", raw_path: "Mid", name: "Mid" }),
+    ];
+
+    const sorted = sortFoldersBySyncPriority(folders);
+    // All tier 2 — original relative order preserved
+    expect(sorted.map((f) => f.path)).toEqual(["Zeta", "Alpha", "Mid"]);
+  });
+
+  it("does not mutate the input array", () => {
+    const folders = [
+      createMockImapFolder({ path: "Trash", raw_path: "Trash", special_use: "\\Trash" }),
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", special_use: "\\Inbox" }),
+    ];
+    const snapshot = folders.map((f) => f.path);
+
+    sortFoldersBySyncPriority(folders);
+    expect(folders.map((f) => f.path)).toEqual(snapshot);
   });
 });

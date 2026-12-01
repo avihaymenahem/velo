@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildSearchQuery } from "./searchQueryBuilder";
+import { buildSearchQuery, buildSearchCountQuery } from "./searchQueryBuilder";
 import type { ParsedSearchQuery } from "./searchParser";
 
 describe("buildSearchQuery", () => {
@@ -130,5 +130,39 @@ describe("buildSearchQuery", () => {
     // The value should be in params, not interpolated into SQL
     expect(sql).not.toContain("DROP TABLE");
     expect(params).toContain("'; DROP TABLE messages; --");
+  });
+
+  it("supports OFFSET for pagination", () => {
+    const parsed: ParsedSearchQuery = { freeText: "test" };
+    const { sql, params } = buildSearchQuery(parsed, undefined, 10, 20);
+    expect(sql).toContain("OFFSET");
+    expect(params[params.length - 2]).toBe(10);
+    expect(params[params.length - 1]).toBe(20);
+  });
+
+  it("forces date ordering when sort is date, even with free text", () => {
+    const parsed: ParsedSearchQuery = { freeText: "test" };
+    const { sql } = buildSearchQuery(parsed, undefined, 10, 0, "date");
+    expect(sql).toContain("ORDER BY m.date DESC");
+    expect(sql).not.toContain("ORDER BY rank");
+  });
+
+  it("omits the account filter when searching across all accounts", () => {
+    const parsed: ParsedSearchQuery = { freeText: "test" };
+    const { sql } = buildSearchQuery(parsed);
+    expect(sql).not.toContain("m.account_id =");
+  });
+});
+
+describe("buildSearchCountQuery", () => {
+  it("counts distinct threads using the same filters", () => {
+    const parsed: ParsedSearchQuery = { freeText: "budget", isUnread: true };
+    const { sql, params } = buildSearchCountQuery(parsed, "acc");
+    expect(sql).toContain("COUNT(DISTINCT m.thread_id)");
+    expect(sql).toContain("messages_fts MATCH");
+    expect(sql).toContain("m.is_read = 0");
+    expect(sql).not.toContain("LIMIT");
+    expect(params).toContain("budget");
+    expect(params).toContain("acc");
   });
 });

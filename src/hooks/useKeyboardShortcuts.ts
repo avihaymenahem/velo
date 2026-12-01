@@ -141,6 +141,28 @@ export function useKeyboardShortcuts() {
       // Don't process single-key shortcuts when typing in inputs
       if (isInputFocused) return;
 
+      // Calendar page: route calendar bindings to CalendarPage via custom
+      // events. Non-matching keys fall through, so "g then i" still works.
+      if (getActiveLabel() === "calendar") {
+        const calBindings: [string, string][] = [
+          ["cal.today", "today"],
+          ["cal.prev", "prev"],
+          ["cal.next", "next"],
+          ["cal.viewDay", "view-day"],
+          ["cal.viewWeek", "view-week"],
+          ["cal.viewMonth", "view-month"],
+          ["cal.new", "create"],
+        ];
+        for (const [id, action] of calBindings) {
+          const binding = keyMap[id];
+          if (binding && matchesKey(binding, e)) {
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent("velo-calendar-shortcut", { detail: { action } }));
+            return;
+          }
+        }
+      }
+
       const key = e.key;
 
       // Handle two-key sequences (pending "g" key)

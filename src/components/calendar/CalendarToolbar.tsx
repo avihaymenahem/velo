@@ -1,4 +1,5 @@
-import { ChevronLeft, ChevronRight, Plus, CalendarDays } from "lucide-react";
+import { useState } from "react";
+import { ChevronLeft, ChevronRight, Plus, CalendarDays, Sparkles, Loader2 } from "lucide-react";
 import { useT, type TFunction } from "@/i18n";
 
 export type CalendarView = "day" | "week" | "month";
@@ -13,6 +14,9 @@ interface CalendarToolbarProps {
   onCreateEvent: () => void;
   onToggleCalendarList?: () => void;
   showCalendarListButton?: boolean;
+  /** AI quick add: parse free text ("Friday 3pm coffee") into an event draft */
+  onAiAdd?: (text: string) => void;
+  aiBusy?: boolean;
 }
 
 export function CalendarToolbar({
@@ -25,9 +29,19 @@ export function CalendarToolbar({
   onCreateEvent,
   onToggleCalendarList,
   showCalendarListButton,
+  onAiAdd,
+  aiBusy,
 }: CalendarToolbarProps) {
   const t = useT();
+  const [aiText, setAiText] = useState("");
   const title = formatTitle(currentDate, view, t);
+
+  const submitAi = () => {
+    const trimmed = aiText.trim();
+    if (!trimmed || aiBusy) return;
+    onAiAdd?.(trimmed);
+    setAiText("");
+  };
 
   return (
     <div className="flex items-center justify-between px-6 py-3 border-b border-border-primary">
@@ -56,6 +70,28 @@ export function CalendarToolbar({
       </div>
 
       <div className="flex items-center gap-2">
+        {onAiAdd && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 w-56 rounded-md border border-border-primary bg-bg-secondary focus-within:border-accent transition-colors">
+            {aiBusy ? (
+              <Loader2 size={14} className="text-accent animate-spin shrink-0" />
+            ) : (
+              <Sparkles size={14} className="text-accent shrink-0" />
+            )}
+            <input
+              value={aiText}
+              onChange={(e) => setAiText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitAi();
+                }
+              }}
+              placeholder={t("Add event: Friday 3pm coffee")}
+              disabled={aiBusy}
+              className="w-full text-xs bg-transparent text-text-primary placeholder:text-text-tertiary outline-none"
+            />
+          </div>
+        )}
         {showCalendarListButton && onToggleCalendarList && (
           <button
             onClick={onToggleCalendarList}

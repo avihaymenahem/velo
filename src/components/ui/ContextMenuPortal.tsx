@@ -42,6 +42,7 @@ import {
   Flag,
 } from "lucide-react";
 import { triggerSync } from "@/services/gmail/syncManager";
+import { syncFolderOnDemand } from "@/services/imap/lazySync";
 import { useUIStore } from "@/stores/uiStore";
 import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
 import { setThreadPriority, clearThreadPriority, ALL_PRIORITIES, PRIORITY_LABELS } from "@/services/db/threadPriorities";
@@ -135,10 +136,16 @@ function SidebarLabelMenu({
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const t = useT();
 
-  const handleSync = () => {
+  const handleSync = async () => {
     if (!activeAccountId) return;
     const labelId = data["labelId"] as string | undefined;
-    useUIStore.getState().setSyncingFolder(labelId ?? "label");
+    if (labelId) {
+      useUIStore.getState().setSyncingFolder(labelId);
+      // IMAP folder labels sync just that folder; otherwise fall back to a
+      // full account sync.
+      const handled = await syncFolderOnDemand(activeAccountId, labelId);
+      if (handled) return;
+    }
     triggerSync([activeAccountId]);
   };
 
@@ -189,9 +196,13 @@ function SidebarNavMenu({
   const navId = data["navId"] as string;
   const t = useT();
 
-  const handleSync = () => {
+  const handleSync = async () => {
     if (!activeAccountId) return;
     useUIStore.getState().setSyncingFolder(navId);
+    // IMAP folder labels sync just that folder; system nav items (inbox,
+    // sent, …) fall back to a full account sync.
+    const handled = await syncFolderOnDemand(activeAccountId, navId);
+    if (handled) return;
     triggerSync([activeAccountId]);
   };
 

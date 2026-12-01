@@ -22,6 +22,10 @@ export interface CalendarEventData {
   attendeesJson: string | null;
   htmlLink: string | null;
   icalData: string | null;
+  /** RFC 5545 RRULE string (e.g. "FREQ=WEEKLY;BYDAY=MO"), null = one-off */
+  rrule: string | null;
+  /** Minutes before start for a reminder popup, null = none */
+  reminderMinutes: number | null;
 }
 
 export interface CreateEventInput {
@@ -32,6 +36,10 @@ export interface CreateEventInput {
   endTime: string;   // ISO 8601
   isAllDay?: boolean;
   attendees?: { email: string }[];
+  /** RRULE body without the "RRULE:" prefix, e.g. "FREQ=WEEKLY;BYDAY=MO" */
+  recurrence?: string;
+  /** Minutes before start to fire a reminder */
+  reminderMinutes?: number;
 }
 
 export interface UpdateEventInput {
@@ -41,6 +49,10 @@ export interface UpdateEventInput {
   startTime?: string;
   endTime?: string;
   isAllDay?: boolean;
+  /** RRULE body without the "RRULE:" prefix; empty string clears recurrence */
+  recurrence?: string;
+  /** Minutes before start; 0 clears the reminder */
+  reminderMinutes?: number;
 }
 
 export interface CalendarSyncResult {

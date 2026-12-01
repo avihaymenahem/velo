@@ -11,7 +11,9 @@ import {
   imapFetchMessages,
   imapFetchNewUids,
   imapSearchFolder,
+  imapSearchAllUids,
   imapDeltaCheck,
+  imapFetchFlagUpdates,
 } from "./tauriCommands";
 import { buildImapConfig } from "./imapConfigBuilder";
 import {
@@ -20,6 +22,8 @@ import {
   syncFoldersToLabels,
   getSyncableFolders,
   isInboxSubfolder,
+  isEagerSyncFolder,
+  sortFoldersBySyncPriority,
 } from "./folderMapper";
 import type { ParsedMessage, ParsedAttachment } from "../gmail/messageParser";
 import type { SyncResult } from "../email/types";
@@ -27,6 +31,10 @@ import {
   upsertMessage,
   updateMessageThreadIds,
   getMessagesForThread,
+  getImapMessagesByUids,
+  updateMessageFlags,
+  getLocalImapMessagesForFolder,
+  deleteMessagesByAccountAndIds,
 } from "../db/messages";
 import {
   upsertThread,
@@ -35,6 +43,7 @@ import {
   setThreadLabelPresence,
   getThreadReadState,
   recomputeThreadAggregates,
+  recomputeThreadFlags,
   deleteThread,
 } from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
@@ -50,7 +59,7 @@ import {
   type ThreadGroup,
 } from "../threading/threadBuilder";
 import { getPendingOpsForResource } from "../db/pendingOperations";
-import { setSetting } from "../db/settings";
+import { getSetting, setSetting } from "../db/settings";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -61,6 +70,12 @@ const BATCH_SIZE = 50;
 const CHUNK_SIZE = 50;
 /** Number of thread groups to process per transaction in Phase 4. */
 const THREAD_BATCH_SIZE = 100;
+/**
+ * Delta sync streams accumulated results into the DB instead of holding
+ * everything until the end. A batch of at least this many pending messages
+ * flushes even when the folder that just finished is not a priority one.
+ */
+const DELTA_FLUSH_MIN_BATCH = 25;
 
 // ---------------------------------------------------------------------------
 // Circuit breaker for connection storms
@@ -74,6 +89,14 @@ const CIRCUIT_BREAKER_DELAY_MS = 15_000;
 const CIRCUIT_BREAKER_MAX_FAILURES = 5;
 /** Delay (ms) between folder syncs during initial sync to avoid connection bursts. */
 const INTER_FOLDER_DELAY_MS = 250;
+/**
+ * Minimum interval (ms) between per-folder expunge reconciliations. A full
+ * `UID SEARCH ALL` is comparatively expensive, so we only run it for eager
+ * folders and no more than once every few minutes per folder.
+ */
+const EXPUNGE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+/** Last time (ms) we ran an expunge reconciliation, keyed by `${accountId}:${folderPath}`. */
+const expungeCheckedAt = new Map<string, number>();
 
 // ---------------------------------------------------------------------------
 // Folder list cache
@@ -526,11 +549,29 @@ export async function imapInitialSync(
   onProgress?.({ phase: "folders", current: 0, total: 0 });
   const allFolders = await imapListFolders(config);
   setCachedFolders(accountId, allFolders);
-  const syncableFolders = getSyncableFolders(allFolders);
+  // Priority order: INBOX → Sent/Drafts/Junk → user folders → Trash/Archive.
+  // New mail lands in the DB before the big slow folders are walked.
+  const syncableFolders = sortFoldersBySyncPriority(getSyncableFolders(allFolders));
   await syncFoldersToLabels(accountId, syncableFolders, (current, total) => {
     onProgress?.({ phase: "folders", current, total });
   });
   console.log(`[imapSync] Initial sync for account ${accountId}: ${syncableFolders.length} syncable folders`);
+
+  // Lazy sync (default on): only live-mail folders (INBOX, Sent, Drafts, Junk
+  // and INBOX subfolders) are fetched during initial sync. Labels for ALL
+  // folders were created above so the sidebar still shows everything; the
+  // remaining folders get a sync state only when synced on demand via
+  // syncImapFolderNow (folder opened / "Sync this folder" / search hit).
+  const lazySync = (await getSetting("imap_lazy_sync")) !== "false";
+  const foldersToFetch = lazySync
+    ? syncableFolders.filter((f) => isEagerSyncFolder(f))
+    : syncableFolders;
+  if (foldersToFetch.length < syncableFolders.length) {
+    console.log(
+      `[imapSync] Lazy sync on: fetching ${foldersToFetch.length}/${syncableFolders.length} folders eagerly, ` +
+        `${syncableFolders.length - foldersToFetch.length} stay on demand`,
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // Phase 2: Streaming fetch & store
@@ -571,22 +612,22 @@ export async function imapInitialSync(
     uidvalidity: number;
   }
 
-  const foldersToProcess = syncableFolders.filter((f) => f.exists > 0).length;
+  const foldersToProcess = foldersToFetch.filter((f) => f.exists > 0).length;
   const plans: FolderPlan[] = [];
   let exactTotal = 0;
   let searchedFolders = 0;
   let consecutiveFailures = 0;
   const folderErrors: string[] = [];
 
-  for (let folderIdx = 0; folderIdx < syncableFolders.length; folderIdx++) {
-    const folder = syncableFolders[folderIdx]!;
+  for (let folderIdx = 0; folderIdx < foldersToFetch.length; folderIdx++) {
+    const folder = foldersToFetch[folderIdx]!;
     if (folder.exists === 0) continue;
 
     // Circuit breaker: skip remaining folders after too many consecutive failures
     if (consecutiveFailures >= CIRCUIT_BREAKER_MAX_FAILURES) {
       console.warn(
         `[imapSync] Circuit breaker: ${consecutiveFailures} consecutive connection failures, ` +
-        `skipping remaining ${syncableFolders.length - folderIdx} folders`,
+        `skipping remaining ${foldersToFetch.length - folderIdx} folders`,
       );
       break;
     }
@@ -1165,6 +1206,116 @@ export async function imapInitialSync(
 // ---------------------------------------------------------------------------
 
 /**
+ * Apply CONDSTORE flag changes (read/starred/draft) reported for a folder to
+ * the local message rows, then refresh the affected threads' read/star state.
+ *
+ * Threads with pending local operations are skipped so an in-flight optimistic
+ * change (e.g. the user just marked something read offline) is not clobbered by
+ * a slightly older server state.
+ */
+async function applyFlagUpdatesToFolder(
+  accountId: string,
+  folderPath: string,
+  updates: { uid: number; is_read: boolean; is_starred: boolean; is_draft: boolean }[],
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  const rows = await getImapMessagesByUids(
+    accountId,
+    folderPath,
+    updates.map((u) => u.uid),
+  );
+  if (!rows || rows.length === 0) return;
+
+  const rowByUid = new Map(rows.map((r) => [r.imap_uid, r]));
+
+  // Determine which affected threads have pending local ops (skip those).
+  const affectedThreadIds = new Set(rows.map((r) => r.thread_id));
+  const pendingThreads = new Set<string>();
+  for (const threadId of affectedThreadIds) {
+    try {
+      const pending = await getPendingOpsForResource(accountId, threadId);
+      if (pending.length > 0) pendingThreads.add(threadId);
+    } catch {
+      // If we can't check, be conservative and skip the thread.
+      pendingThreads.add(threadId);
+    }
+  }
+
+  // Group message ids by their target flag combination for one UPDATE each.
+  const groups = new Map<string, { ids: string[]; isRead: boolean; isStarred: boolean }>();
+  const touchedThreads = new Set<string>();
+  for (const u of updates) {
+    const row = rowByUid.get(u.uid);
+    if (!row) continue; // message not cached locally (outside sync window)
+    if (pendingThreads.has(row.thread_id)) continue;
+    const key = `${u.is_read ? 1 : 0}:${u.is_starred ? 1 : 0}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { ids: [], isRead: u.is_read, isStarred: u.is_starred };
+      groups.set(key, group);
+    }
+    group.ids.push(row.id);
+    touchedThreads.add(row.thread_id);
+  }
+
+  for (const group of groups.values()) {
+    await updateMessageFlags(accountId, group.ids, group.isRead, group.isStarred);
+  }
+  for (const threadId of touchedThreads) {
+    await recomputeThreadFlags(accountId, threadId);
+  }
+
+  if (touchedThreads.size > 0) {
+    console.log(
+      `[imapSync] CONDSTORE: applied flag updates to ${touchedThreads.size} thread(s) in ${folderPath}`,
+    );
+  }
+}
+
+/**
+ * Expunge reconciliation: any local message whose UID no longer exists on the
+ * server was deleted elsewhere (another device/client). We delete those rows
+ * locally, then drop now-empty threads or recompute the survivors.
+ *
+ * `UID SEARCH ALL` returns every server UID (not just the sync window), so
+ * local rows older than the window are preserved — only genuinely deleted mail
+ * is removed.
+ */
+async function reconcileExpungedMessages(
+  config: ImapConfig,
+  accountId: string,
+  folderPath: string,
+): Promise<void> {
+  const serverUidsRaw = await imapSearchAllUids(config, folderPath);
+  const serverUids = new Set(Array.isArray(serverUidsRaw) ? serverUidsRaw : []);
+
+  const localRows = (await getLocalImapMessagesForFolder(accountId, folderPath)) ?? [];
+  if (localRows.length === 0) return;
+
+  const missing = localRows.filter((r) => !serverUids.has(r.imap_uid));
+  if (missing.length === 0) return;
+
+  const affectedThreads = new Set(missing.map((r) => r.thread_id));
+  const messageIds = missing.map((r) => r.id);
+  await deleteMessagesByAccountAndIds(accountId, messageIds);
+
+  for (const threadId of affectedThreads) {
+    const remaining = await getMessagesForThread(accountId, threadId);
+    if (remaining.length === 0) {
+      await deleteThread(accountId, threadId);
+    } else {
+      await recomputeThreadAggregates(accountId, threadId);
+      await recomputeThreadFlags(accountId, threadId);
+    }
+  }
+
+  console.log(
+    `[imapSync] Expunge reconcile ${folderPath}: removed ${missing.length} message(s) deleted on the server`,
+  );
+}
+
+/**
  * Perform delta sync for an IMAP account.
  * Fetches only new messages since the last sync using stored UID state.
  */
@@ -1192,12 +1343,12 @@ export async function imapDeltaSync(
   let syncableFolders;
   const cachedFolders = getCachedFolders(accountId);
   if (cachedFolders) {
-    syncableFolders = getSyncableFolders(cachedFolders);
+    syncableFolders = sortFoldersBySyncPriority(getSyncableFolders(cachedFolders));
   } else {
     onProgress?.({ phase: "folders", current: 0, total: 0 });
     const allFolders = await imapListFolders(config);
     setCachedFolders(accountId, allFolders);
-    syncableFolders = getSyncableFolders(allFolders);
+    syncableFolders = sortFoldersBySyncPriority(getSyncableFolders(allFolders));
     await syncFoldersToLabels(accountId, syncableFolders, (current, total) => {
       onProgress?.({ phase: "folders", current, total });
     });
@@ -1208,10 +1359,62 @@ export async function imapDeltaSync(
   const allParsed = new Map<string, ParsedMessage>();
   const allThreadable: ThreadableMessage[] = [];
   const allImapMsgs = new Map<string, ImapMessage>();
+  const storedMessages: ParsedMessage[] = [];
+  let totalThreadable = 0;
+
+  // Stream results into the DB instead of holding everything until the end:
+  // when a priority folder (INBOX/Sent/Drafts/Junk) finishes, or once enough
+  // messages accumulate, thread + store what we have right away. A slow
+  // full-resync folder (e.g. UIDVALIDITY-changed Archive) then can't delay
+  // new INBOX mail. Thread IDs are deterministic (root Message-ID based), so
+  // flushing in batches never fragments conversations more than separate
+  // delta runs already do.
+  const flush = async (): Promise<void> => {
+    if (allThreadable.length === 0) return;
+    totalThreadable += allThreadable.length;
+
+    // Build RFC Message-ID → labels map for cross-folder label merging
+    const labelsByRfcId = new Map<string, Set<string>>();
+    for (const threadable of allThreadable) {
+      const parsed = allParsed.get(threadable.id);
+      if (!parsed) continue;
+      let labels = labelsByRfcId.get(threadable.messageId);
+      if (!labels) {
+        labels = new Set();
+        labelsByRfcId.set(threadable.messageId, labels);
+      }
+      for (const lid of parsed.labelIds) {
+        labels.add(lid);
+      }
+    }
+
+    const threadGroups = buildThreads(allThreadable);
+    const stored = await storeThreadsAndMessages(
+      accountId,
+      threadGroups,
+      allParsed,
+      allImapMsgs,
+      labelsByRfcId,
+    );
+    storedMessages.push(...stored);
+
+    allParsed.clear();
+    allThreadable.length = 0;
+    allImapMsgs.clear();
+  };
+
+  const shouldFlushAfterFolder = (folder: ImapFolder): boolean =>
+    allThreadable.length >= DELTA_FLUSH_MIN_BATCH || isEagerSyncFolder(folder);
 
   // Separate folders into new (no saved state) vs existing (have saved state)
   const newFolders = syncableFolders.filter((f) => !syncStateMap.has(f.raw_path));
   const existingFolders = syncableFolders.filter((f) => syncStateMap.has(f.raw_path));
+
+  // Lazy sync (default on): new non-priority folders stay unsynced (no
+  // folder_sync_state row) until the user opens them — syncImapFolderNow then
+  // fetches them on demand. Folders that already have a sync state always
+  // keep delta-syncing below.
+  const lazySync = (await getSetting("imap_lazy_sync")) !== "false";
 
   // Handle new folders: search for UIDs then fetch in chunks
   let consecutiveFailures = 0;
@@ -1220,6 +1423,11 @@ export async function imapDeltaSync(
   const reportDeltaMessages = () =>
     onProgress?.({ phase: "messages", current: deltaFetched, total: 0 });
   for (const folder of newFolders) {
+    // Lazy sync: non-priority folders wait until the user opens them.
+    if (lazySync && !isEagerSyncFolder(folder)) {
+      continue;
+    }
+
     // Circuit breaker: skip remaining new folders after too many failures
     if (consecutiveFailures >= CIRCUIT_BREAKER_MAX_FAILURES) {
       console.warn(
@@ -1264,7 +1472,7 @@ export async function imapDeltaSync(
         folder_path: folder.raw_path,
         uidvalidity: searchResult.folder_status.uidvalidity,
         last_uid: lastUid,
-        modseq: null,
+        modseq: searchResult.folder_status.highest_modseq ?? null,
         last_sync_at: Math.floor(Date.now() / 1000),
       });
     } catch (err) {
@@ -1274,6 +1482,11 @@ export async function imapDeltaSync(
       if (isConnectionError(err)) {
         consecutiveFailures++;
       }
+    }
+
+    // Priority folders flush immediately so their mail becomes visible now.
+    if (allThreadable.length > 0 && shouldFlushAfterFolder(folder)) {
+      await flush();
     }
   }
 
@@ -1335,6 +1548,27 @@ export async function imapDeltaSync(
 
       if (!deltaResult) continue;
 
+      // Expunge reconciliation: remove local rows for mail deleted on the
+      // server by another client. Throttled per folder, eager folders only.
+      // Runs before the delta handling so the various `continue` paths below
+      // (no-change / UIDVALIDITY resync) don't skip it.
+      if (isEagerSyncFolder(folder)) {
+        const key = `${accountId}:${folder.raw_path}`;
+        const now = Date.now();
+        const lastCheck = expungeCheckedAt.get(key) ?? 0;
+        if (now - lastCheck >= EXPUNGE_CHECK_INTERVAL_MS) {
+          expungeCheckedAt.set(key, now);
+          try {
+            await reconcileExpungedMessages(config, accountId, folder.raw_path);
+          } catch (expErr) {
+            console.warn(
+              `[imapSync] Expunge reconcile failed for ${folder.path}:`,
+              expErr,
+            );
+          }
+        }
+      }
+
       try {
         if (deltaResult.uidvalidity_changed) {
           // UIDVALIDITY changed — full resync of this folder
@@ -1372,41 +1606,83 @@ export async function imapDeltaSync(
             folder_path: folder.raw_path,
             uidvalidity: searchResult.folder_status.uidvalidity,
             last_uid: lastUid,
-            modseq: null,
+            modseq: searchResult.folder_status.highest_modseq ?? null,
             last_sync_at: Math.floor(Date.now() / 1000),
           });
           continue;
         }
 
-        // Normal delta: fetch the new UIDs returned by delta check
-        if (deltaResult.new_uids.length === 0) continue;
+        // Normal delta: apply CONDSTORE flag changes (independent of new UIDs)
+        // then fetch the new UIDs returned by the delta check.
+        const highestModseq = deltaResult.highest_modseq ?? null;
+        const sinceModseq = savedState.modseq;
+        // Flag changes only apply when we already have a baseline modseq to
+        // compare against. When modseq is null we instead bootstrap the
+        // baseline below (so flag sync starts from the next cycle onward).
+        const modseqAdvanced =
+          sinceModseq !== null && highestModseq !== null && highestModseq > sinceModseq;
+        const modseqBootstrap = sinceModseq === null && highestModseq !== null;
 
-        const { messages, lastUid, uidvalidity } = await fetchMessagesInBatches(
-          config,
-          folder.raw_path,
-          deltaResult.new_uids,
-        );
-
-        for (const msg of messages) {
-          const { parsed, threadable } = imapMessageToParsedMessage(
-            msg,
-            accountId,
-            folderMapping.labelId,
-          );
-          allParsed.set(parsed.id, parsed);
-          allThreadable.push(threadable);
-          allImapMsgs.set(parsed.id, msg);
+        if (modseqAdvanced) {
+          try {
+            const flagResult = await imapFetchFlagUpdates(
+              config,
+              folder.raw_path,
+              sinceModseq,
+            );
+            if (flagResult.condstore_supported) {
+              await applyFlagUpdatesToFolder(
+                accountId,
+                folder.raw_path,
+                flagResult.updates,
+              );
+            }
+          } catch (flagErr) {
+            console.warn(
+              `[imapSync] CONDSTORE flag sync failed for ${folder.path}:`,
+              flagErr,
+            );
+          }
         }
 
-        deltaFetched += messages.length;
-        reportDeltaMessages();
+        if (deltaResult.new_uids.length === 0 && !modseqAdvanced && !modseqBootstrap) {
+          continue;
+        }
+
+        let nextLastUid = savedState.last_uid;
+        let nextUidvalidity = savedState.uidvalidity ?? deltaResult.uidvalidity;
+
+        if (deltaResult.new_uids.length > 0) {
+          const { messages, lastUid, uidvalidity } = await fetchMessagesInBatches(
+            config,
+            folder.raw_path,
+            deltaResult.new_uids,
+          );
+
+          for (const msg of messages) {
+            const { parsed, threadable } = imapMessageToParsedMessage(
+              msg,
+              accountId,
+              folderMapping.labelId,
+            );
+            allParsed.set(parsed.id, parsed);
+            allThreadable.push(threadable);
+            allImapMsgs.set(parsed.id, msg);
+          }
+
+          deltaFetched += messages.length;
+          reportDeltaMessages();
+
+          nextLastUid = Math.max(savedState.last_uid, lastUid);
+          nextUidvalidity = uidvalidity;
+        }
 
         await upsertFolderSyncState({
           account_id: accountId,
           folder_path: folder.raw_path,
-          uidvalidity,
-          last_uid: Math.max(savedState.last_uid, lastUid),
-          modseq: null,
+          uidvalidity: nextUidvalidity,
+          last_uid: nextLastUid,
+          modseq: highestModseq ?? savedState.modseq ?? null,
           last_sync_at: Math.floor(Date.now() / 1000),
         });
       } catch (err) {
@@ -1414,47 +1690,160 @@ export async function imapDeltaSync(
         console.error(`Delta sync failed for folder ${folder.path}:`, err);
         deltaFolderErrors.push(`${folder.path}: ${errMsg}`);
       }
+
+      // Priority folders flush immediately so their mail becomes visible now;
+      // other folders flush in batches of DELTA_FLUSH_MIN_BATCH.
+      if (allThreadable.length > 0 && shouldFlushAfterFolder(folder)) {
+        await flush();
+      }
     }
   }
 
   // If no new messages found and every folder errored, propagate the error
-  if (allThreadable.length === 0 && deltaFolderErrors.length > 0) {
+  if (totalThreadable === 0 && deltaFolderErrors.length > 0) {
     throw new Error(`All folders failed to sync: ${deltaFolderErrors[0]}`);
   }
 
-  if (allThreadable.length === 0) {
+  // Final flush for everything accumulated after the last per-folder flush.
+  await flush();
+
+  if (totalThreadable === 0) {
     return { messages: [] };
   }
-
-  // Build RFC Message-ID → labels map for cross-folder label merging
-  const labelsByRfcId = new Map<string, Set<string>>();
-  for (const threadable of allThreadable) {
-    const parsed = allParsed.get(threadable.id);
-    if (!parsed) continue;
-    let labels = labelsByRfcId.get(threadable.messageId);
-    if (!labels) {
-      labels = new Set();
-      labelsByRfcId.set(threadable.messageId, labels);
-    }
-    for (const lid of parsed.labelIds) {
-      labels.add(lid);
-    }
-  }
-
-  // Thread the new messages
-  const threadGroups = buildThreads(allThreadable);
-
-  // Store in DB
-  const storedMessages = await storeThreadsAndMessages(
-    accountId,
-    threadGroups,
-    allParsed,
-    allImapMsgs,
-    labelsByRfcId,
-  );
 
   // Update sync state timestamp
   await updateAccountSyncState(accountId, `imap-synced-${Date.now()}`);
 
   return { messages: storedMessages };
+}
+
+// ---------------------------------------------------------------------------
+// On-demand single-folder sync (lazy sync)
+// ---------------------------------------------------------------------------
+
+/** In-flight on-demand folder syncs, keyed by `${accountId}:${folderPath}`. */
+const folderSyncInFlight = new Map<string, Promise<{ stored: number }>>();
+
+/**
+ * Sync a single IMAP folder on demand (lazy sync trigger): search → fetch →
+ * thread → store, then write the folder's sync state so future delta syncs
+ * keep it fresh. Concurrent calls for the same folder share one run. The
+ * folder's label is expected to exist already (created for every folder
+ * during LIST/syncFoldersToLabels).
+ */
+export function syncImapFolderNow(
+  accountId: string,
+  folderPath: string,
+): Promise<{ stored: number }> {
+  const key = `${accountId}:${folderPath}`;
+  const existing = folderSyncInFlight.get(key);
+  if (existing) return existing;
+  const run = syncImapFolderNowInternal(accountId, folderPath).finally(() => {
+    folderSyncInFlight.delete(key);
+  });
+  folderSyncInFlight.set(key, run);
+  return run;
+}
+
+async function syncImapFolderNowInternal(
+  accountId: string,
+  folderPath: string,
+): Promise<{ stored: number }> {
+  const account = await getAccount(accountId);
+  if (!account || account.provider !== "imap") {
+    throw new Error(`Account ${accountId} is not an IMAP account`);
+  }
+  const config = buildImapConfig(account);
+  const syncPeriodStr = await getSetting("sync_period_days");
+  const globalSyncDays = syncPeriodStr ? parseInt(syncPeriodStr, 10) : 90;
+  const daysBack = account.sync_period_days ?? globalSyncDays;
+
+  // Resolve the folder object (with real special-use flags) from the folder
+  // list so label mapping stays consistent with the full sync.
+  let folder = (getCachedFolders(accountId) ?? []).find(
+    (f) => f.raw_path === folderPath || f.path === folderPath,
+  );
+  if (!folder) {
+    const allFolders = await imapListFolders(config);
+    setCachedFolders(accountId, allFolders);
+    folder = allFolders.find((f) => f.raw_path === folderPath || f.path === folderPath);
+  }
+  if (!folder) {
+    throw new Error(`Folder not found: ${folderPath}`);
+  }
+
+  const folderMapping = mapFolderToLabel(folder);
+  const searchResult = await imapSearchFolder(
+    config,
+    folder.raw_path,
+    computeSinceDate(daysBack),
+  );
+
+  const allParsed = new Map<string, ParsedMessage>();
+  const allThreadable: ThreadableMessage[] = [];
+  const allImapMsgs = new Map<string, ImapMessage>();
+  let lastUid = 0;
+
+  if (searchResult.uids.length > 0) {
+    const { messages, lastUid: fetchedLastUid } = await fetchMessagesInBatches(
+      config,
+      folder.raw_path,
+      searchResult.uids,
+    );
+    lastUid = fetchedLastUid;
+
+    for (const msg of messages) {
+      const { parsed, threadable } = imapMessageToParsedMessage(
+        msg,
+        accountId,
+        folderMapping.labelId,
+      );
+      allParsed.set(parsed.id, parsed);
+      allThreadable.push(threadable);
+      allImapMsgs.set(parsed.id, msg);
+    }
+  }
+
+  let stored = 0;
+  if (allThreadable.length > 0) {
+    // Same cross-folder label merging the full syncs use.
+    const labelsByRfcId = new Map<string, Set<string>>();
+    for (const threadable of allThreadable) {
+      const parsed = allParsed.get(threadable.id);
+      if (!parsed) continue;
+      let labels = labelsByRfcId.get(threadable.messageId);
+      if (!labels) {
+        labels = new Set();
+        labelsByRfcId.set(threadable.messageId, labels);
+      }
+      for (const lid of parsed.labelIds) {
+        labels.add(lid);
+      }
+    }
+
+    const threadGroups = buildThreads(allThreadable);
+    const storedMessages = await storeThreadsAndMessages(
+      accountId,
+      threadGroups,
+      allParsed,
+      allImapMsgs,
+      labelsByRfcId,
+    );
+    stored = storedMessages.length;
+  }
+
+  // Mark the folder as synced so future delta syncs keep it fresh.
+  await upsertFolderSyncState({
+    account_id: accountId,
+    folder_path: folder.raw_path,
+    uidvalidity: searchResult.folder_status.uidvalidity,
+    last_uid: lastUid,
+    modseq: searchResult.folder_status.highest_modseq ?? null,
+    last_sync_at: Math.floor(Date.now() / 1000),
+  });
+
+  // Refresh UI (thread lists listen for this event).
+  window.dispatchEvent(new Event("velo-sync-done"));
+
+  return { stored };
 }

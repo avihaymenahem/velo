@@ -3,6 +3,7 @@ import { CSSTransition } from "react-transition-group";
 import { ThreadCard } from "../email/ThreadCard";
 import { CategoryTabs } from "../email/CategoryTabs";
 import { SearchBar } from "../search/SearchBar";
+import { SearchResultsHeader } from "../search/SearchResultsHeader";
 import { EmailListSkeleton } from "../ui/Skeleton";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
@@ -22,7 +23,12 @@ import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { getMessagesForThread } from "@/services/db/messages";
 import { getSmartFolderSearchQuery, mapSmartFolderRows, type SmartFolderRow } from "@/services/search/smartFolderQuery";
+import { parseSearchQuery } from "@/services/search/searchParser";
+import { recordSearch } from "@/services/search/searchHistory";
+import { searchThreads } from "@/services/db/search";
 import { getDb } from "@/services/db/connection";
+import { ensureFolderSynced } from "@/services/imap/lazySync";
+import { UnsyncedFoldersBanner } from "@/components/ui/UnsyncedFoldersBanner";
 import { useT } from "@/i18n";
 import { Archive, Trash2, X, Ban, Filter, ChevronRight, Package, FolderSearch, ArrowUpDown, Flag, UserCog } from "lucide-react";
 import { DigestCard } from "../email/DigestCard";
@@ -82,6 +88,14 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
   // In split mode, use the router's category; in unified mode, always use "All"
   const activeCategory = inboxViewMode === "split" ? routerCategory : "All";
+
+  // Lazy sync: opening a never-synced IMAP folder triggers an on-demand
+  // background sync of that folder (no-op for already-synced folders).
+  useEffect(() => {
+    if (activeAccountId && activeLabel.startsWith("folder-")) {
+      void ensureFolderSynced(activeAccountId, activeLabel);
+    }
+  }, [activeAccountId, activeLabel]);
   const setActiveCategory = inboxViewMode === "split"
     ? (cat: string) => navigateToLabel("inbox", { category: cat })
     : () => {};
@@ -153,6 +167,10 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   }, [activeAccountId, openComposer]);
 
   const handleThreadClick = useCallback((thread: Thread) => {
+    const searchState = useThreadStore.getState();
+    if (searchState.searchActive && searchState.searchQuery.trim().length >= 2) {
+      void recordSearch(searchState.searchQuery);
+    }
     if (activeLabel === "drafts") {
       handleDraftClick(thread);
     } else {
@@ -236,21 +254,21 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     }
   };
 
-  const searchThreadIds = useThreadStore((s) => s.searchThreadIds);
   const searchQuery = useThreadStore((s) => s.searchQuery);
+  const searchActive = useThreadStore((s) => s.searchActive);
+  const searchResults = useThreadStore((s) => s.searchResults);
+  const searchLoading = useThreadStore((s) => s.searchLoading);
+  const searchScope = useThreadStore((s) => s.searchScope);
+  const searchSort = useThreadStore((s) => s.searchSort);
 
   const filteredThreads = useMemo(() => {
     let filtered = threads;
-    // Apply search filter
-    if (searchThreadIds !== null) {
-      filtered = filtered.filter((t) => searchThreadIds.has(t.id));
-    }
     // Apply read filter
     if (readFilter === "unread") filtered = filtered.filter((t) => !t.isRead);
     else if (readFilter === "read") filtered = filtered.filter((t) => t.isRead);
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
-  }, [threads, readFilter, searchThreadIds]);
+  }, [threads, readFilter]);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -268,6 +286,16 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       return true;
     });
   }, [filteredThreads, activeLabel, activeCategory, categoryMap, bundledCategorySet, heldThreadIds]);
+
+  const listThreads = searchActive ? searchResults : visibleThreads;
+
+  const highlightTerms = useMemo(() => {
+    if (!searchActive) return [];
+    const parsed = parseSearchQuery(searchQuery);
+    return parsed.freeText
+      .split(/\s+/)
+      .filter((term) => term.length >= 2);
+  }, [searchActive, searchQuery]);
 
   const mapDbThreads = useCallback(async (dbThreads: Awaited<ReturnType<typeof getThreadsForAccount>>): Promise<Thread[]> => {
     return Promise.all(
@@ -295,15 +323,12 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     );
   }, []);
 
-  const clearSearch = useThreadStore((s) => s.clearSearch);
-
   const loadThreads = useCallback(async () => {
     if (!activeAccountId) {
       setThreads([]);
       return;
     }
 
-    clearSearch();
     setLoading(true);
     setHasMore(true);
     try {
@@ -346,7 +371,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     } finally {
       setLoading(false);
     }
-  }, [activeAccountId, activeLabel, activeCategory, isSmartFolder, activeSmartFolder, setThreads, setLoading, mapDbThreads, clearSearch, emailSort]);
+  }, [activeAccountId, activeLabel, activeCategory, isSmartFolder, activeSmartFolder, setThreads, setLoading, mapDbThreads, emailSort]);
 
   const loadMore = useCallback(async () => {
     if (!activeAccountId || loadingMore || !hasMore) return;
@@ -385,6 +410,50 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   useEffect(() => {
     loadThreads();
   }, [loadThreads]);
+
+  // Clear the active search when navigating to a different account/folder/category.
+  useEffect(() => {
+    useThreadStore.getState().clearSearch();
+  }, [activeAccountId, activeLabel, activeCategory]);
+
+  // Thread-level full-text search, debounced. Searches every folder of the
+  // current account, or every account when scope is "accounts".
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      if (useThreadStore.getState().searchActive) {
+        useThreadStore.getState().setSearchActive(false);
+        useThreadStore.getState().setSearchResults([], 0);
+      }
+      return;
+    }
+
+    useThreadStore.getState().setSearchActive(true);
+    useThreadStore.getState().setSearchLoading(true);
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const { searchScope: scope, searchSort: sort } = useThreadStore.getState();
+        const { threads: results, total } = await searchThreads(q, {
+          accountId: scope === "accounts" ? undefined : (activeAccountId ?? undefined),
+          sort,
+          limit: 100,
+        });
+        if (!cancelled) useThreadStore.getState().setSearchResults(results, total);
+      } catch (err) {
+        console.error("Search failed:", err);
+        if (!cancelled) useThreadStore.getState().setSearchResults([], 0);
+      } finally {
+        if (!cancelled) useThreadStore.getState().setSearchLoading(false);
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, activeAccountId, searchScope, searchSort]);
 
   // Stable thread ID key — only changes when the actual set of thread IDs changes, not on every array reference
   const threadIdKey = useMemo(() => threads.map((t) => t.id).join(","), [threads]);
@@ -545,6 +614,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       </div>
 
       {/* Header */}
+      {searchActive ? (
+        <SearchResultsHeader />
+      ) : (
       <div className="px-4 py-2 border-b border-border-primary flex items-center justify-between">
         <div>
           <h2 className="text-sm font-semibold text-text-primary capitalize flex items-center gap-1.5">
@@ -585,9 +657,10 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           </select>
         </div>
       </div>
+      )}
 
       {/* Category tabs (inbox + split mode only) */}
-      {activeLabel === "inbox" && inboxViewMode === "split" && (
+      {!searchActive && activeLabel === "inbox" && inboxViewMode === "split" && (
         <CategoryTabs
           activeCategory={activeCategory}
           onCategoryChange={setActiveCategory}
@@ -597,7 +670,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       )}
 
       {/* Daily digest card (needs-action view only) */}
-      {activeLabel === "needs-action" && activeAccountId && (
+      {!searchActive && activeLabel === "needs-action" && activeAccountId && (
         <DigestCard accountId={activeAccountId} />
       )}
 
@@ -608,7 +681,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
             <span className="text-xs font-medium text-text-primary">
               {t("{count} selected", { count: multiSelectCount })}
             </span>
-            {multiSelectCount < filteredThreads.length && (
+            {multiSelectCount < listThreads.length && (
               <button
                 onClick={selectAll}
                 className="text-xs text-accent hover:text-accent-hover transition-colors"
@@ -668,13 +741,17 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         </div>
       </CSSTransition>
 
+      {/* Search completeness hint: results only cover synced IMAP folders */}
+      <UnsyncedFoldersBanner accountId={activeAccountId} />
+
       {/* Thread list */}
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
-        {isLoading && threads.length === 0 ? (
+        {(isLoading && !searchActive && threads.length === 0) ||
+        (searchActive && searchLoading && searchResults.length === 0) ? (
           <EmailListSkeleton />
-        ) : filteredThreads.length === 0 && bundleRules.length === 0 ? (
+        ) : listThreads.length === 0 && (searchActive || bundleRules.length === 0) ? (
           <EmptyStateForContext
-            searchQuery={searchQuery}
+            searchQuery={searchActive ? searchQuery : null}
             activeAccountId={activeAccountId}
             activeLabel={activeLabel}
             readFilter={readFilter}
@@ -683,7 +760,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         ) : (
           <>
             {/* Bundle rows for "All" inbox view */}
-            {activeLabel === "inbox" && activeCategory === "All" && bundleRules.map((rule) => {
+            {!searchActive && activeLabel === "inbox" && activeCategory === "All" && bundleRules.map((rule) => {
               const summary = bundleSummaries.get(rule.category);
               if (!summary || summary.count === 0) return null;
               const isExpanded = expandedBundles.has(rule.category);
@@ -739,9 +816,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                 </div>
               );
             })}
-            {visibleThreads.map((thread, idx) => {
-              const prevThread = idx > 0 ? filteredThreads[idx - 1] : undefined;
-              const showDivider = prevThread?.isPinned && !thread.isPinned;
+            {listThreads.map((thread, idx) => {
+              const prevThread = idx > 0 ? listThreads[idx - 1] : undefined;
+              const showDivider = !searchActive && prevThread?.isPinned && !thread.isPinned;
               return (
                 <div
                   key={thread.id}
@@ -760,19 +837,20 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                     onClick={handleThreadClick}
                     onContextMenu={handleThreadContextMenu}
                     category={categoryMap.get(thread.id)}
-                    showCategoryBadge={activeLabel === "inbox" && activeCategory === "All"}
+                    showCategoryBadge={!searchActive && activeLabel === "inbox" && activeCategory === "All"}
                     hasFollowUp={followUpThreadIds.has(thread.id)}
                     showPriorityReason={activeLabel === "needs-action"}
+                    highlightTerms={searchActive ? highlightTerms : undefined}
                   />
                 </div>
               );
             })}
-            {loadingMore && (
+            {!searchActive && loadingMore && (
               <div className="px-4 py-3 text-center text-xs text-text-tertiary">
                 {t("Loading more...")}
               </div>
             )}
-            {!hasMore && threads.length > PAGE_SIZE && (
+            {!searchActive && !hasMore && threads.length > PAGE_SIZE && (
               <div className="px-4 py-3 text-center text-xs text-text-tertiary">
                 {t("All conversations loaded")}
               </div>

@@ -2,7 +2,7 @@ use crate::imap::client as imap_client;
 use crate::imap::idle::{self as imap_idle, Watchers};
 use crate::imap::pool as imap_pool;
 use crate::imap::types::{
-    DeltaCheckRequest, DeltaCheckResult, ImapConfig, ImapFetchResult, ImapFolder,
+    DeltaCheckRequest, DeltaCheckResult, FlagUpdateResult, ImapConfig, ImapFetchResult, ImapFolder,
     ImapFolderSearchResult, ImapFolderStatus, ImapFolderSyncResult, ImapMessage,
 };
 use crate::smtp::client as smtp_client;
@@ -286,6 +286,21 @@ pub async fn imap_delta_check(
 ) -> Result<Vec<DeltaCheckResult>, String> {
     let mut session = imap_pool::acquire(&config).await?;
     let result = imap_client::delta_check_folders(&mut session, &folders).await;
+    imap_pool::release(&config, session, result.is_ok()).await;
+    result
+}
+
+/// Fetch flag changes (read/starred/draft) for a folder since `since_modseq`
+/// using CONDSTORE `CHANGEDSINCE`. Returns `condstore_supported: false` when
+/// the server does not advertise mod-sequences so the caller can skip.
+#[tauri::command]
+pub async fn imap_fetch_flag_updates(
+    config: ImapConfig,
+    folder: String,
+    since_modseq: u64,
+) -> Result<FlagUpdateResult, String> {
+    let mut session = imap_pool::acquire(&config).await?;
+    let result = imap_client::fetch_flag_updates(&mut session, &folder, since_modseq).await;
     imap_pool::release(&config, session, result.is_ok()).await;
     result
 }

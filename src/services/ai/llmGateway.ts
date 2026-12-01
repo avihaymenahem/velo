@@ -41,7 +41,8 @@ export type AiFeature =
   | "auto_categorize"
   | "auto_prioritize"
   | "daily_digest"
-  | "smart_label";
+  | "smart_label"
+  | "calendar_parse";
 
 /**
  * Default level per feature. Background automations (which run without user
@@ -56,6 +57,7 @@ export const FEATURE_DEFAULT_LEVELS: Record<AiFeature, DataLevel> = {
   // User-authored text, no email content.
   compose: "L2",
   transform: "L2",
+  calendar_parse: "L2",
   // Carries email bodies — redacted by default.
   summary: "L1",
   smart_replies: "L1",

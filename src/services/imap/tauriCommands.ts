@@ -99,6 +99,26 @@ export interface DeltaCheckResult {
   uidvalidity: number;
   new_uids: number[];
   uidvalidity_changed: boolean;
+  /** Number of messages the server reports in the folder (optional for older backends/mocks). */
+  exists?: number;
+  /** Highest mod-sequence for the folder (CONDSTORE); null when unsupported. */
+  highest_modseq?: number | null;
+}
+
+// ---------- CONDSTORE flag update types ----------
+
+export interface FlagUpdate {
+  uid: number;
+  is_read: boolean;
+  is_starred: boolean;
+  is_draft: boolean;
+}
+
+export interface FlagUpdateResult {
+  folder: string;
+  updates: FlagUpdate[];
+  highest_modseq: number | null;
+  condstore_supported: boolean;
 }
 
 // ---------- SMTP types ----------
@@ -277,6 +297,19 @@ export async function imapDeltaCheck(
   folders: DeltaCheckRequest[]
 ): Promise<DeltaCheckResult[]> {
   return invoke<DeltaCheckResult[]>('imap_delta_check', { config, folders });
+}
+
+/**
+ * Fetch flag changes (read/starred/draft) for a folder since `sinceModseq`
+ * using CONDSTORE `CHANGEDSINCE`. Returns `condstore_supported: false` when the
+ * server does not advertise mod-sequences.
+ */
+export async function imapFetchFlagUpdates(
+  config: ImapConfig,
+  folder: string,
+  sinceModseq: number
+): Promise<FlagUpdateResult> {
+  return invoke<FlagUpdateResult>('imap_fetch_flag_updates', { config, folder, sinceModseq });
 }
 
 /**

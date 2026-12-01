@@ -181,9 +181,28 @@ export const tasksRoute = createRoute({
 });
 
 // ---------- /calendar ----------
+type CalendarSearch = {
+  view?: "day" | "week" | "month";
+  date?: string;
+};
+
+function validateCalendarSearch(search: Record<string, unknown>): CalendarSearch {
+  const result: CalendarSearch = {};
+  const view = search["view"];
+  if (view === "day" || view === "week" || view === "month") {
+    result.view = view;
+  }
+  const date = search["date"];
+  if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    result.date = date;
+  }
+  return result;
+}
+
 export const calendarRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "calendar",
+  validateSearch: validateCalendarSearch,
   component: CalendarPageWrapper,
 });
 

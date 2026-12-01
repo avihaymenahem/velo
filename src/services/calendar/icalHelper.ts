@@ -44,6 +44,14 @@ export function generateVEvent(event: CreateEventInput | UpdateEventInput, uid?:
     }
   }
 
+  if ("recurrence" in event && event.recurrence) {
+    lines.push(`RRULE:${event.recurrence}`);
+  }
+
+  if ("reminderMinutes" in event && event.reminderMinutes && event.reminderMinutes > 0) {
+    lines.push("BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", `TRIGGER:-PT${event.reminderMinutes}M`, "END:VALARM");
+  }
+
   lines.push("END:VEVENT");
   lines.push("END:VCALENDAR");
 
@@ -52,8 +60,9 @@ export function generateVEvent(event: CreateEventInput | UpdateEventInput, uid?:
 
 /**
  * Parse a VEVENT from iCalendar data into CalendarEventData.
+ * Returns null when the data contains no VEVENT at all.
  */
-export function parseVEvent(icalData: string, href?: string): CalendarEventData {
+export function parseVEvent(icalData: string, href?: string): CalendarEventData | null {
   const lines = unfoldLines(icalData);
 
   let uid: string | null = null;
@@ -65,7 +74,11 @@ export function parseVEvent(icalData: string, href?: string): CalendarEventData 
   let status = "confirmed";
   let organizerEmail: string | null = null;
   let isAllDay = false;
+  let rrule: string | null = null;
+  let reminderMinutes: number | null = null;
+  let inValarm = false;
   const attendees: { email: string; displayName?: string; responseStatus?: string }[] = [];
+  let sawVEvent = false;
 
   for (const line of lines) {
     const [nameWithParams, ...valueParts] = line.split(":");
@@ -75,18 +88,31 @@ export function parseVEvent(icalData: string, href?: string): CalendarEventData 
     const propName = nameParts[0]!.toUpperCase();
     const params = nameParts.slice(1).join(";").toUpperCase();
 
+    if (propName === "BEGIN" && value.toUpperCase() === "VALARM") {
+      inValarm = true;
+      continue;
+    }
+    if (propName === "END" && value.toUpperCase() === "VALARM") {
+      inValarm = false;
+      continue;
+    }
+    if (propName === "BEGIN" && value.toUpperCase() === "VEVENT") {
+      sawVEvent = true;
+      continue;
+    }
+
     switch (propName) {
       case "UID":
-        uid = value;
+        if (!inValarm) uid = value;
         break;
       case "SUMMARY":
-        summary = unescapeICalText(value);
+        if (!inValarm) summary = unescapeICalText(value);
         break;
       case "DESCRIPTION":
-        description = unescapeICalText(value);
+        if (!inValarm) description = unescapeICalText(value);
         break;
       case "LOCATION":
-        location = unescapeICalText(value);
+        if (!inValarm) location = unescapeICalText(value);
         break;
       case "DTSTART":
         dtstart = value;
@@ -118,11 +144,32 @@ export function parseVEvent(icalData: string, href?: string): CalendarEventData 
         }
         break;
       }
+      case "RRULE":
+        if (!inValarm) {
+          rrule = value;
+        }
+        break;
+      case "TRIGGER": {
+        if (inValarm) {
+          // e.g. -PT15M / -PT1H30M / -P1D / -P1DT2H30M
+          const match = value.match(/^-?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/);
+          if (match) {
+            const days = parseInt(match[1] ?? "0", 10);
+            const hours = parseInt(match[2] ?? "0", 10);
+            const minutes = parseInt(match[3] ?? "0", 10);
+            const total = days * 24 * 60 + hours * 60 + minutes;
+            if (total > 0) reminderMinutes = total;
+          }
+        }
+        break;
+      }
     }
   }
 
   const startTime = dtstart ? parseICalDateTime(dtstart, isAllDay) : 0;
   const endTime = dtend ? parseICalDateTime(dtend, isAllDay) : startTime + 3600;
+
+  if (!sawVEvent) return null;
 
   return {
     remoteEventId: href ?? uid ?? crypto.randomUUID(),
@@ -139,6 +186,8 @@ export function parseVEvent(icalData: string, href?: string): CalendarEventData 
     attendeesJson: attendees.length > 0 ? JSON.stringify(attendees) : null,
     htmlLink: null,
     icalData,
+    rrule,
+    reminderMinutes,
   };
 }
 

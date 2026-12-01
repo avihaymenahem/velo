@@ -73,9 +73,11 @@ export class CalDAVProvider implements CalendarProvider {
       .filter((obj) => obj.data)
       .map((obj) => {
         const event = parseVEvent(obj.data!, obj.url);
+        if (!event) return null;
         event.etag = obj.etag ?? null;
         return event;
-      });
+      })
+      .filter((e): e is CalendarEventData => e !== null);
   }
 
   async createEvent(calendarRemoteId: string, event: CreateEventInput): Promise<CalendarEventData> {
@@ -91,6 +93,7 @@ export class CalDAVProvider implements CalendarProvider {
     });
 
     const parsed = parseVEvent(icalData, `${calendarRemoteId}${filename}`);
+    if (!parsed) throw new Error("Generated VEVENT failed to parse");
     return parsed;
   }
 
@@ -113,6 +116,7 @@ export class CalDAVProvider implements CalendarProvider {
 
     // Parse existing, merge updates, regenerate
     const parsed = parseVEvent(existing.data, remoteEventId);
+    if (!parsed) throw new Error("Event not found on server");
     const merged: CreateEventInput = {
       summary: event.summary ?? parsed.summary ?? "",
       description: event.description ?? parsed.description ?? undefined,
@@ -120,6 +124,9 @@ export class CalDAVProvider implements CalendarProvider {
       startTime: event.startTime ?? new Date(parsed.startTime * 1000).toISOString(),
       endTime: event.endTime ?? new Date(parsed.endTime * 1000).toISOString(),
       isAllDay: event.isAllDay ?? parsed.isAllDay,
+      recurrence: event.recurrence !== undefined ? event.recurrence : (parsed.rrule ?? undefined),
+      reminderMinutes:
+        event.reminderMinutes !== undefined ? event.reminderMinutes : (parsed.reminderMinutes ?? undefined),
     };
 
     const icalData = generateVEvent(merged, parsed.uid ?? undefined);
@@ -137,6 +144,7 @@ export class CalDAVProvider implements CalendarProvider {
     });
 
     const result = parseVEvent(icalData, remoteEventId);
+    if (!result) throw new Error("Generated VEVENT failed to parse");
     return result;
   }
 
@@ -178,6 +186,7 @@ export class CalDAVProvider implements CalendarProvider {
     for (const obj of objects) {
       if (obj.data) {
         const event = parseVEvent(obj.data, obj.url);
+        if (!event) continue;
         event.etag = obj.etag ?? null;
         created.push(event);
       }

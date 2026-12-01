@@ -880,6 +880,18 @@ export const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 30,
+    description: "Calendar events: recurrence rule and reminders",
+    sql: `
+      -- RFC 5545 RRULE string (e.g. "FREQ=WEEKLY;BYDAY=MO") for recurring
+      -- events. NULL for one-off events.
+      ALTER TABLE calendar_events ADD COLUMN rrule TEXT;
+
+      -- Minutes before start to fire an OS notification. NULL = no reminder.
+      ALTER TABLE calendar_events ADD COLUMN reminder_minutes INTEGER;
+    `,
+  },
 ];
 
 /**

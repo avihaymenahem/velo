@@ -193,6 +193,12 @@ export const settings: Record<string, string> = {
   "Show AI summaries on multi-message threads": "在多邮件会话中显示 AI 摘要",
   "Auto-categorize inbox": "自动分类收件箱",
   "Auto-prioritize inbox": "自动优先级分级",
+  "Auto-file inbox (IMAP folders)": "自动归档收件箱（IMAP 目录）",
+  "Let AI assign new inbox threads to your IMAP folders — local labels only, mail is never moved on the server":
+    "由 AI 将新的收件箱会话归入你的 IMAP 目录 — 仅添加本地标签，绝不移动服务器上的邮件",
+  "Lazy folder sync (IMAP)": "懒同步目录（IMAP）",
+  "Only INBOX, Sent, Drafts and Junk sync automatically; other folders sync when you open them":
+    "仅自动同步收件箱、已发送、草稿箱和垃圾邮件；其它目录在点开时才同步",
   "Flag urgent and action-needed emails so you can triage at a glance": "自动标记紧急与待办邮件，一眼分诊收件箱",
   "Use AI to refine rule-based categorization": "使用 AI 优化基于规则的分类",
   "Incoming emails are automatically sorted using rule-based heuristics (labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.":
@@ -491,6 +497,7 @@ export const settings: Record<string, string> = {
   "Writing style analysis": "文风分析",
   "Daily digest": "每日摘要",
   "Smart label matching": "智能标签匹配",
+  "Calendar quick add": "日历快速添加",
 
   // Settings › Accounts: list + detail shell
   "Pick an account to edit its name, send-as identities, calendar and server settings. A shared mailbox is just another account: add it with the same server and password.":
