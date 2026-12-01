@@ -96,7 +96,8 @@ describe("loadIcsDraft", () => {
 
     expect(draft!.isAllDay).toBe(true);
     expect(draft!.startTime).toBe("2026-12-25");
-    expect(draft!.endTime).toBe("2026-12-26");
+    // DTEND is exclusive in iCal; the draft end field is the inclusive last day.
+    expect(draft!.endTime).toBe("2026-12-25");
   });
 
   it("returns null when the file has no VEVENT", async () => {

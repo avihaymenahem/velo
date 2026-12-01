@@ -138,4 +138,26 @@ describe("CalendarList", () => {
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "cal-1" } });
     expect(onSetDefault).toHaveBeenCalledWith("cal-1");
   });
+
+  it("offers a delete action for non-primary calendars", () => {
+    const onDeleteCalendar = vi.fn();
+    const calendars = [
+      makeCalendar({ id: "cal-1", display_name: "Work", is_primary: 0 }),
+      makeCalendar({ id: "cal-2", display_name: "Main", is_primary: 1 }),
+    ];
+
+    renderList(calendars, { onDeleteCalendar });
+
+    const buttons = screen.getAllByTitle("Delete calendar");
+    expect(buttons).toHaveLength(1);
+
+    fireEvent.click(buttons[0]!);
+    expect(onDeleteCalendar).toHaveBeenCalledWith(expect.objectContaining({ id: "cal-1" }));
+  });
+
+  it("hides the delete action when no handler is provided", () => {
+    renderList([makeCalendar({ id: "cal-1", display_name: "Work", is_primary: 0 })]);
+
+    expect(screen.queryByTitle("Delete calendar")).toBeNull();
+  });
 });

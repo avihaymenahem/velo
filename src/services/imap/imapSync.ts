@@ -70,12 +70,6 @@ const BATCH_SIZE = 50;
 const CHUNK_SIZE = 50;
 /** Number of thread groups to process per transaction in Phase 4. */
 const THREAD_BATCH_SIZE = 100;
-/**
- * Delta sync streams accumulated results into the DB instead of holding
- * everything until the end. A batch of at least this many pending messages
- * flushes even when the folder that just finished is not a priority one.
- */
-const DELTA_FLUSH_MIN_BATCH = 25;
 
 // ---------------------------------------------------------------------------
 // Circuit breaker for connection storms
@@ -1293,6 +1287,12 @@ async function reconcileExpungedMessages(
   const localRows = (await getLocalImapMessagesForFolder(accountId, folderPath)) ?? [];
   if (localRows.length === 0) return;
 
+  // Safety: never wipe a folder when the server returned no UIDs at all. An
+  // empty `UID SEARCH ALL` can come from a transient/partial server response;
+  // deleting everything on that would destroy local mail. A folder that was
+  // genuinely emptied server-side simply has nothing left to reconcile.
+  if (serverUids.size === 0) return;
+
   const missing = localRows.filter((r) => !serverUids.has(r.imap_uid));
   if (missing.length === 0) return;
 
@@ -1403,8 +1403,41 @@ export async function imapDeltaSync(
     allImapMsgs.clear();
   };
 
-  const shouldFlushAfterFolder = (folder: ImapFolder): boolean =>
-    allThreadable.length >= DELTA_FLUSH_MIN_BATCH || isEagerSyncFolder(folder);
+  // Persist a folder's freshly-fetched messages and return the highest UID that
+  // was actually WRITTEN to the DB. Callers advance the folder's high-water mark
+  // (last_uid) only up to this value, so a message that was skipped (its thread
+  // has pending local ops) or failed to store is re-fetched on the next cycle
+  // instead of being silently dropped and skipped forever.
+  const persistFolderMessages = async (
+    labelId: string,
+    messages: ImapMessage[],
+  ): Promise<{ maxStoredUid: number; storedCount: number }> => {
+    if (messages.length === 0) return { maxStoredUid: 0, storedCount: 0 };
+
+    const uidByParsedId = new Map<string, number>();
+    for (const msg of messages) {
+      const { parsed, threadable } = imapMessageToParsedMessage(msg, accountId, labelId);
+      allParsed.set(parsed.id, parsed);
+      allThreadable.push(threadable);
+      allImapMsgs.set(parsed.id, msg);
+      uidByParsedId.set(parsed.id, msg.uid);
+    }
+
+    const before = storedMessages.length;
+    await flush();
+    const newlyStored = storedMessages.slice(before);
+
+    let maxStoredUid = 0;
+    for (const parsed of newlyStored) {
+      const uid = uidByParsedId.get(parsed.id);
+      if (uid !== undefined && uid > maxStoredUid) maxStoredUid = uid;
+    }
+
+    deltaFetched += messages.length;
+    reportDeltaMessages();
+
+    return { maxStoredUid, storedCount: newlyStored.length };
+  };
 
   // Separate folders into new (no saved state) vs existing (have saved state)
   const newFolders = syncableFolders.filter((f) => !syncStateMap.has(f.raw_path));
@@ -1447,31 +1480,23 @@ export async function imapDeltaSync(
 
       if (searchResult.uids.length === 0) continue;
 
-      const { messages, lastUid } = await fetchMessagesInBatches(
+      const { messages, uidvalidity } = await fetchMessagesInBatches(
         config,
         folder.raw_path,
         searchResult.uids,
       );
+      if (messages.length === 0) continue;
 
-      for (const msg of messages) {
-        const { parsed, threadable } = imapMessageToParsedMessage(
-          msg,
-          accountId,
-          folderMapping.labelId,
-        );
-        allParsed.set(parsed.id, parsed);
-        allThreadable.push(threadable);
-        allImapMsgs.set(parsed.id, msg);
-      }
-
-      deltaFetched += messages.length;
-      reportDeltaMessages();
+      const { maxStoredUid } = await persistFolderMessages(
+        folderMapping.labelId,
+        messages,
+      );
 
       await upsertFolderSyncState({
         account_id: accountId,
         folder_path: folder.raw_path,
-        uidvalidity: searchResult.folder_status.uidvalidity,
-        last_uid: lastUid,
+        uidvalidity: uidvalidity ?? searchResult.folder_status.uidvalidity,
+        last_uid: maxStoredUid,
         modseq: searchResult.folder_status.highest_modseq ?? null,
         last_sync_at: Math.floor(Date.now() / 1000),
       });
@@ -1482,11 +1507,6 @@ export async function imapDeltaSync(
       if (isConnectionError(err)) {
         consecutiveFailures++;
       }
-    }
-
-    // Priority folders flush immediately so their mail becomes visible now.
-    if (allThreadable.length > 0 && shouldFlushAfterFolder(folder)) {
-      await flush();
     }
   }
 
@@ -1581,31 +1601,22 @@ export async function imapDeltaSync(
           const searchResult = await imapSearchFolder(config, folder.raw_path, sinceDate);
           if (searchResult.uids.length === 0) continue;
 
-          const { messages, lastUid } = await fetchMessagesInBatches(
+          const { messages, uidvalidity } = await fetchMessagesInBatches(
             config,
             folder.raw_path,
             searchResult.uids,
           );
 
-          for (const msg of messages) {
-            const { parsed, threadable } = imapMessageToParsedMessage(
-              msg,
-              accountId,
-              folderMapping.labelId,
-            );
-            allParsed.set(parsed.id, parsed);
-            allThreadable.push(threadable);
-            allImapMsgs.set(parsed.id, msg);
-          }
-
-          deltaFetched += messages.length;
-          reportDeltaMessages();
+          const { maxStoredUid } = await persistFolderMessages(
+            folderMapping.labelId,
+            messages,
+          );
 
           await upsertFolderSyncState({
             account_id: accountId,
             folder_path: folder.raw_path,
-            uidvalidity: searchResult.folder_status.uidvalidity,
-            last_uid: lastUid,
+            uidvalidity: uidvalidity ?? searchResult.folder_status.uidvalidity,
+            last_uid: maxStoredUid,
             modseq: searchResult.folder_status.highest_modseq ?? null,
             last_sync_at: Math.floor(Date.now() / 1000),
           });
@@ -1653,28 +1664,19 @@ export async function imapDeltaSync(
         let nextUidvalidity = savedState.uidvalidity ?? deltaResult.uidvalidity;
 
         if (deltaResult.new_uids.length > 0) {
-          const { messages, lastUid, uidvalidity } = await fetchMessagesInBatches(
+          const { messages, uidvalidity } = await fetchMessagesInBatches(
             config,
             folder.raw_path,
             deltaResult.new_uids,
           );
 
-          for (const msg of messages) {
-            const { parsed, threadable } = imapMessageToParsedMessage(
-              msg,
-              accountId,
-              folderMapping.labelId,
-            );
-            allParsed.set(parsed.id, parsed);
-            allThreadable.push(threadable);
-            allImapMsgs.set(parsed.id, msg);
-          }
+          const { maxStoredUid } = await persistFolderMessages(
+            folderMapping.labelId,
+            messages,
+          );
 
-          deltaFetched += messages.length;
-          reportDeltaMessages();
-
-          nextLastUid = Math.max(savedState.last_uid, lastUid);
-          nextUidvalidity = uidvalidity;
+          nextLastUid = Math.max(savedState.last_uid, maxStoredUid);
+          nextUidvalidity = uidvalidity ?? nextUidvalidity;
         }
 
         await upsertFolderSyncState({
@@ -1689,12 +1691,6 @@ export async function imapDeltaSync(
         const errMsg = err instanceof Error ? err.message : String(err ?? "Unknown error");
         console.error(`Delta sync failed for folder ${folder.path}:`, err);
         deltaFolderErrors.push(`${folder.path}: ${errMsg}`);
-      }
-
-      // Priority folders flush immediately so their mail becomes visible now;
-      // other folders flush in batches of DELTA_FLUSH_MIN_BATCH.
-      if (allThreadable.length > 0 && shouldFlushAfterFolder(folder)) {
-        await flush();
       }
     }
   }
@@ -1785,12 +1781,11 @@ async function syncImapFolderNowInternal(
   let lastUid = 0;
 
   if (searchResult.uids.length > 0) {
-    const { messages, lastUid: fetchedLastUid } = await fetchMessagesInBatches(
+    const { messages } = await fetchMessagesInBatches(
       config,
       folder.raw_path,
       searchResult.uids,
     );
-    lastUid = fetchedLastUid;
 
     for (const msg of messages) {
       const { parsed, threadable } = imapMessageToParsedMessage(
@@ -1830,6 +1825,13 @@ async function syncImapFolderNowInternal(
       labelsByRfcId,
     );
     stored = storedMessages.length;
+
+    // Advance the high-water mark only to the highest UID actually persisted,
+    // so messages skipped this run (pending local ops) are retried next time.
+    for (const parsed of storedMessages) {
+      const uid = allImapMsgs.get(parsed.id)?.uid;
+      if (uid !== undefined && uid > lastUid) lastUid = uid;
+    }
   }
 
   // Mark the folder as synced so future delta syncs keep it fresh.

@@ -190,6 +190,22 @@ export class GoogleCalendarProvider implements CalendarProvider {
     await client.request(url, { method: "DELETE" });
   }
 
+  /**
+   * Delete the calendar itself. Google refuses to delete a calendar the user
+   * does not own; for those, unsubscribing from the calendar list entry is the
+   * equivalent of removing it, so fall back to that.
+   */
+  async deleteCalendar(calendarRemoteId: string): Promise<void> {
+    const client = await this.getClient();
+    const encodedId = encodeURIComponent(calendarRemoteId);
+    try {
+      await client.request(`${CALENDAR_API_BASE}/calendars/${encodedId}`, { method: "DELETE" });
+    } catch (err) {
+      console.warn("[googleCalendarProvider] calendar delete failed, trying to unsubscribe:", err);
+      await client.request(`${CALENDAR_API_BASE}/users/me/calendarList/${encodedId}`, { method: "DELETE" });
+    }
+  }
+
   async syncEvents(calendarRemoteId: string, syncToken?: string): Promise<CalendarSyncResult> {
     const client = await this.getClient();
     const encodedId = encodeURIComponent(calendarRemoteId);
@@ -264,9 +280,13 @@ function mapGoogleEvent(event: GoogleCalendarEvent): CalendarEventData {
   const startTime = event.start.dateTime
     ? Math.floor(new Date(event.start.dateTime).getTime() / 1000)
     : Math.floor(new Date(event.start.date + "T00:00:00").getTime() / 1000);
-  const endTime = event.end.dateTime
+  // Google's all-day `end.date` is exclusive — the same convention as this
+  // app's `end_time` (local midnight after the last day). A zero-length range
+  // is read as one day so it cannot vanish from the grid.
+  const rawEndTime = event.end.dateTime
     ? Math.floor(new Date(event.end.dateTime).getTime() / 1000)
-    : Math.floor(new Date(event.end.date + "T23:59:59").getTime() / 1000);
+    : Math.floor(new Date(event.end.date + "T00:00:00").getTime() / 1000);
+  const endTime = isAllDay && rawEndTime <= startTime ? startTime + 86400 : rawEndTime;
 
   return {
     remoteEventId: event.id,

@@ -2,7 +2,7 @@ import type { DbAttachment } from "@/services/db/attachments";
 import { getEmailProvider } from "@/services/email/providerFactory";
 import { parseVEvent } from "./icalHelper";
 import type { EventDraft } from "@/stores/calendarStore";
-import { dateKey, toLocalDateTimeString } from "@/utils/calendarLayout";
+import { dateKey, toLocalDateTimeString, allDayEndToInclusive } from "@/utils/calendarLayout";
 
 /**
  * .ics calendar invite handling: detect invite attachments, fetch their
@@ -63,7 +63,8 @@ export async function loadIcsDraft(
     location: data.location ?? undefined,
     isAllDay: data.isAllDay,
     startTime: data.isAllDay ? dateKey(start) : toLocalDateTimeString(start),
-    endTime: data.isAllDay ? dateKey(end) : toLocalDateTimeString(end),
+    // VEVENT DTEND is exclusive; the form wants the last day of the range.
+    endTime: data.isAllDay ? dateKey(allDayEndToInclusive(end)) : toLocalDateTimeString(end),
     attendees,
     recurrence: data.rrule ?? undefined,
     reminderMinutes: data.reminderMinutes ?? undefined,

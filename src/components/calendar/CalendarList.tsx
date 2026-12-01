@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { DbCalendar } from "@/services/db/calendars";
 import { useT } from "@/i18n";
+import { Trash2 } from "lucide-react";
 
 interface CalendarListProps {
   calendars: DbCalendar[];
@@ -9,6 +10,8 @@ interface CalendarListProps {
   defaultCalendarId: string;
   onSetDefault: (calendarId: string) => void;
   onVisibilityChange: (calendarId: string, visible: boolean) => void;
+  /** Omit to hide the per-calendar delete action (e.g. in settings). */
+  onDeleteCalendar?: (calendar: DbCalendar) => void;
 }
 
 export function CalendarList({
@@ -17,6 +20,7 @@ export function CalendarList({
   defaultCalendarId,
   onSetDefault,
   onVisibilityChange,
+  onDeleteCalendar,
 }: CalendarListProps) {
   const t = useT();
 
@@ -52,7 +56,7 @@ export function CalendarList({
                 return (
                   <div
                     key={calendar.id}
-                    className="flex items-center gap-2 px-1 py-1 rounded hover:bg-bg-hover"
+                    className="group flex items-center gap-2 px-1 py-1 rounded hover:bg-bg-hover"
                   >
                     <button
                       onClick={() => onVisibilityChange(calendar.id, !isVisible)}
@@ -92,6 +96,17 @@ export function CalendarList({
                       <span className="text-[0.55rem] text-text-tertiary shrink-0">
                         {t("Primary")}
                       </span>
+                    )}
+                    {/* A primary calendar is the account's default target, so it
+                        is the one collection that should stay put. */}
+                    {onDeleteCalendar && calendar.is_primary !== 1 && (
+                      <button
+                        onClick={() => onDeleteCalendar(calendar)}
+                        title={t("Delete calendar")}
+                        className="shrink-0 text-text-tertiary hover:text-danger opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                      >
+                        <Trash2 size={12} />
+                      </button>
                     )}
                   </div>
                 );

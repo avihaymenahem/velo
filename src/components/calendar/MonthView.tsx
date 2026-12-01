@@ -307,19 +307,21 @@ export function MonthView({
                 <div className="absolute inset-0 border-2 border-dashed border-accent rounded-sm bg-accent/10 pointer-events-none" />
               )}
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 h-6 shrink-0">
                 <span
                   className={
                     isToday
-                      ? "w-6 h-6 rounded-full bg-accent text-white text-xs font-medium flex items-center justify-center"
-                      : inMonth
-                        ? "text-xs text-text-secondary"
-                        : "text-xs text-text-tertiary/60"
+                      ? "w-6 h-6 shrink-0 rounded-full bg-accent text-white text-xs font-medium flex items-center justify-center"
+                      : `w-6 h-6 shrink-0 flex items-center justify-center text-xs ${
+                          inMonth ? "text-text-secondary" : "text-text-tertiary/60"
+                        }`
                   }
                 >
                   {day.getDate()}
                 </span>
-                {isToday && <span className="text-[10px] text-accent">{t("Today")}</span>}
+                {isToday && (
+                  <span className="text-[10px] leading-none text-accent">{t("Today")}</span>
+                )}
               </div>
 
               {Array.from({ length: lanesUsed }, (_, laneIdx) => {
@@ -333,7 +335,7 @@ export function MonthView({
                 return (
                   <button
                     key={laneIdx}
-                    className="relative z-10 h-[18px] px-1.5 text-[11px] leading-[16px] truncate text-white text-left hover:scale-[1.02] transition-transform"
+                    className="relative z-10 -mx-1 h-[18px] px-1.5 text-[11px] leading-[16px] truncate text-white text-left hover:scale-[1.02] transition-transform"
                     style={{
                       backgroundColor: calendarColorAlpha(color, 0.85),
                       borderLeft: `2px solid ${color}`,
@@ -347,7 +349,7 @@ export function MonthView({
                     title={seg.event.summary ?? undefined}
                   >
                     {seg.startsBeforeGrid && isFirstCell ? "‹ " : ""}
-                    {seg.event.summary}
+                    {isFirstCell ? seg.event.summary : ""}
                     {seg.endsAfterGrid && isLastCell ? " ›" : ""}
                   </button>
                 );

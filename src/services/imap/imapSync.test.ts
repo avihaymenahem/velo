@@ -1050,6 +1050,60 @@ describe("imapDeltaSync", () => {
     expect(mockImapFetchMessages).toHaveBeenCalledWith(expect.anything(), "Projects", [5]);
     expect(result.messages.map((m) => m.id)).toContain("imap-acc-1-Projects-5");
   });
+
+  it("does not advance the high-water mark past messages that were skipped", async () => {
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [101], uidvalidity_changed: false },
+    ]);
+    mockImapFetchMessages.mockResolvedValue(
+      createMockImapFetchResult([
+        createMockImapMessage({ uid: 101, folder: "INBOX", message_id: "<pending-1@test>" }),
+      ]),
+    );
+    // Simulate a thread that has a pending local op — storeThreadsAndMessages
+    // skips it, so its message must NOT be considered persisted.
+    vi.mocked(getPendingOpsForResource).mockReturnValueOnce([{ id: "op-1" } as never]);
+
+    await imapDeltaSync("acc-1");
+
+    // The new message (uid 101) was NOT written, so last_uid must stay at 100
+    // and the message is re-fetched next cycle instead of being lost forever.
+    expect(vi.mocked(upsertFolderSyncState)).toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "INBOX", last_uid: 100 }),
+    );
+    expect(vi.mocked(upsertFolderSyncState)).not.toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "INBOX", last_uid: 101 }),
+    );
+  });
+
+  it("advances the high-water mark to the highest UID actually stored", async () => {
+    mockImapListFolders.mockResolvedValue([
+      createMockImapFolder({ path: "INBOX", raw_path: "INBOX", exists: 50 }),
+    ]);
+    mockGetAllFolderSyncStates.mockResolvedValue([
+      { account_id: "acc-1", folder_path: "INBOX", uidvalidity: 1, last_uid: 100, modseq: null, last_sync_at: 1000 },
+    ]);
+    mockImapDeltaCheck.mockResolvedValue([
+      { folder: "INBOX", uidvalidity: 1, new_uids: [101], uidvalidity_changed: false },
+    ]);
+    mockImapFetchMessages.mockResolvedValue(
+      createMockImapFetchResult([
+        createMockImapMessage({ uid: 101, folder: "INBOX", message_id: "<stored-1@test>" }),
+      ]),
+    );
+
+    await imapDeltaSync("acc-1");
+
+    expect(vi.mocked(upsertFolderSyncState)).toHaveBeenCalledWith(
+      expect.objectContaining({ folder_path: "INBOX", last_uid: 101 }),
+    );
+  });
 });
 
 describe("syncImapFolderNow", () => {

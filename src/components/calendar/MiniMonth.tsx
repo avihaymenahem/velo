@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { DbCalendar } from "@/services/db/calendars";
 import type { DbCalendarEvent } from "@/services/db/calendarEvents";
 import { useT } from "@/i18n";
-import { addDays, dateKey, startOfDay } from "@/utils/calendarLayout";
+import { addDays, allDayEndToInclusive, dateKey, startOfDay } from "@/utils/calendarLayout";
 import { calendarColor } from "./colors";
 
 interface MiniMonthProps {
@@ -33,7 +33,11 @@ export function MiniMonth({ currentDate, events, calendarById, onSelect }: MiniM
     const dots = new Map<string, string[]>();
     for (const event of events) {
       const startDay = startOfDay(new Date(event.start_time * 1000));
-      const endDay = startOfDay(new Date(event.end_time * 1000));
+      // An all-day end_time is exclusive (midnight after the last day), so the
+      // dot for the last day must come from the day before it.
+      const endDay = event.is_all_day
+        ? startOfDay(allDayEndToInclusive(new Date(event.end_time * 1000)))
+        : startOfDay(new Date(event.end_time * 1000));
       const color = calendarColor(
         event.calendar_id ? calendarById.get(event.calendar_id)?.color : undefined,
       );

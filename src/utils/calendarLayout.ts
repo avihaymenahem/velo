@@ -229,6 +229,49 @@ export function isSameDay(a: Date, b: Date): boolean {
 }
 
 /**
+ * All-day events use two end conventions, and these helpers are the only place
+ * they meet:
+ *  - UI/draft: `endTime` is the LAST day of the range (inclusive, date-only) —
+ *    that is what a date field means to a person.
+ *  - Storage and the wire (RFC 5545 `DTEND`, Google `end.date`, this DB's
+ *    `end_time`): the end is EXCLUSIVE — local midnight right after the last
+ *    day.
+ * A date-only string is always parsed as LOCAL midnight; `new Date("2026-12-01")`
+ * would be UTC midnight, which shifts the day in negative UTC offsets.
+ */
+export function localMidnight(value: string | Date): Date {
+  if (value instanceof Date) return startOfDay(value);
+  return parseDateKey(value) ?? startOfDay(new Date(value));
+}
+
+/** Inclusive UI end day → exclusive stored end (local midnight, +1 day). */
+export function allDayEndToExclusive(end: string | Date): Date {
+  return addDays(localMidnight(end), 1);
+}
+
+/** Exclusive stored end → inclusive UI end day (local midnight, −1 day). */
+export function allDayEndToInclusive(end: Date): Date {
+  return addDays(localMidnight(end), -1);
+}
+
+export interface AllDayTimedSource {
+  is_all_day?: number | boolean | null;
+  start_time: number;
+  end_time: number;
+}
+
+/**
+ * Read-time repair for all-day rows whose end never got the exclusive +1:
+ * older builds wrote `DTEND` on `DTSTART`'s own DATE (which RFC 5545 forbids),
+ * leaving `start_time === end_time`, and such rows are dropped by
+ * `layoutMonthLanes`. Read them as a one-day event instead of losing them.
+ */
+export function normalizeAllDayEnd<E extends AllDayTimedSource>(event: E): E {
+  if (!event.is_all_day || event.end_time > event.start_time) return event;
+  return { ...event, end_time: event.start_time + 86400 } as E;
+}
+
+/**
  * Human-friendly duration between two datetimes ("45 分钟", "1.5 小时").
  * Used by drag feedback and the quick-create popover.
  */

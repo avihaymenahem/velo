@@ -1,13 +1,15 @@
 import type { CalendarEventData, CreateEventInput, UpdateEventInput } from "./types";
 import { getCalendarProvider } from "./providerFactory";
-import { getCalendarById } from "@/services/db/calendars";
+import { deleteCalendar as deleteCalendarRow, getCalendarById, getCalendarsForAccount, type DbCalendar } from "@/services/db/calendars";
 import {
   deleteCalendarEvent,
   deleteCalendarEventByAccountAndGoogleId,
+  deleteEventsForCalendar,
   upsertCalendarEvent,
   type DbCalendarEvent,
 } from "@/services/db/calendarEvents";
 import { showToast } from "@/stores/toastStore";
+import { allDayEndToExclusive, localMidnight, toLocalDateTimeString } from "@/utils/calendarLayout";
 
 /**
  * Local-only change notification — CalendarPage reloads events from the DB
@@ -71,11 +73,29 @@ function eventDataToUpsert(
 }
 
 /**
+ * The event form, the quick-create popover, the natural-language parser and
+ * .ics import all describe an all-day range with date-only strings whose
+ * `endTime` is the LAST day of the range. RFC 5545 `DTEND`, Google's
+ * `end.date` and this app's `end_time` all store that end as EXCLUSIVE —
+ * local midnight right after the last day. Convert once here, so every
+ * provider can write its input verbatim.
+ */
+export function toStoredAllDayInput<T extends CreateEventInput | UpdateEventInput>(input: T): T {
+  if (!input.isAllDay || !input.startTime || !input.endTime) return input;
+  return {
+    ...input,
+    startTime: toLocalDateTimeString(localMidnight(input.startTime)),
+    endTime: toLocalDateTimeString(allDayEndToExclusive(input.endTime)),
+  };
+}
+
+/**
  * Optimistic create: the event appears immediately (offline-friendly), then the
  * provider call reconciles the local row. On failure the row is rolled back.
  */
 export async function createEventOptimistic(opts: CreateEventOptions): Promise<boolean> {
-  const { accountId, calendarId, input } = opts;
+  const { accountId, calendarId } = opts;
+  const input = toStoredAllDayInput(opts.input);
   const tempId = `local-${crypto.randomUUID()}`;
 
   await upsertCalendarEvent({
@@ -158,7 +178,8 @@ function mergedUpsert(event: DbCalendarEvent, input: UpdateEventInput): Paramete
  * the provider's canonical response. On failure the previous values are restored.
  */
 export async function updateEventOptimistic(event: DbCalendarEvent, input: UpdateEventInput): Promise<boolean> {
-  const next = mergedUpsert(event, input);
+  const storedInput = toStoredAllDayInput(input);
+  const next = mergedUpsert(event, storedInput);
   await upsertCalendarEvent(next);
   notifyEventsChanged();
 
@@ -166,7 +187,7 @@ export async function updateEventOptimistic(event: DbCalendarEvent, input: Updat
     const ref = await resolveCalendarRef(event);
     const provider = await getCalendarProvider(ref.accountId);
     const remoteId = event.remote_event_id ?? event.google_event_id;
-    const data = await provider.updateEvent(ref.remoteId, remoteId, input, event.etag ?? undefined);
+    const data = await provider.updateEvent(ref.remoteId, remoteId, storedInput, event.etag ?? undefined);
 
     await upsertCalendarEvent(eventDataToUpsert(ref.accountId, ref.calendarId, data, event.etag ?? null));
     notifyEventsChanged();
@@ -275,4 +296,49 @@ async function restoreDeletedEvent(event: DbCalendarEvent): Promise<void> {
     console.error("calendarActions.restoreDeletedEvent failed:", err);
     showToast("Failed to restore event", { tone: "error" });
   }
+}
+
+/**
+ * Delete a whole calendar: the server first, then the cached events and the
+ * local row. The local rows are only removed once the server accepted the
+ * delete — otherwise the next discovery pass would simply re-create them, which
+ * is what made the calendar "come back".
+ */
+export async function deleteCalendarAction(calendar: DbCalendar): Promise<boolean> {
+  try {
+    const provider = await getCalendarProvider(calendar.account_id);
+    if (!provider.deleteCalendar) {
+      throw new Error(`Provider ${provider.type} cannot delete calendars`);
+    }
+    await provider.deleteCalendar(calendar.remote_id);
+  } catch (err) {
+    console.error("calendarActions.deleteCalendarAction failed:", err);
+    showToast("Failed to delete calendar", { tone: "error" });
+    return false;
+  }
+
+  await deleteEventsForCalendar(calendar.id);
+  await deleteCalendarRow(calendar.id);
+  notifyEventsChanged();
+  showToast("Calendar deleted", { tone: "success" });
+  return true;
+}
+
+/**
+ * Reconcile local calendars with the remote list after a discovery sync: a
+ * calendar that no longer exists on the server (deleted from the phone, the
+ * web UI, another client) is dropped here instead of lingering forever.
+ */
+export async function pruneMissingCalendars(accountId: string, remoteIds: string[]): Promise<string[]> {
+  const remote = new Set(remoteIds);
+  const local = await getCalendarsForAccount(accountId);
+  const removed: string[] = [];
+  for (const calendar of local) {
+    if (remote.has(calendar.remote_id)) continue;
+    await deleteEventsForCalendar(calendar.id);
+    await deleteCalendarRow(calendar.id);
+    removed.push(calendar.id);
+  }
+  if (removed.length > 0) notifyEventsChanged();
+  return removed;
 }

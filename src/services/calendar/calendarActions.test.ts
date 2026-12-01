@@ -3,14 +3,22 @@ import {
   createEventOptimistic,
   updateEventOptimistic,
   deleteEventOptimistic,
+  deleteCalendarAction,
+  pruneMissingCalendars,
+  toStoredAllDayInput,
   notifyEventsChanged,
 } from "./calendarActions";
 import { getCalendarProvider } from "./providerFactory";
-import { getCalendarById } from "@/services/db/calendars";
+import {
+  getCalendarById,
+  deleteCalendar as deleteCalendarRow,
+  getCalendarsForAccount,
+} from "@/services/db/calendars";
 import {
   upsertCalendarEvent,
   deleteCalendarEvent,
   deleteCalendarEventByAccountAndGoogleId,
+  deleteEventsForCalendar,
   type DbCalendarEvent,
 } from "@/services/db/calendarEvents";
 import { showToast } from "@/stores/toastStore";
@@ -22,12 +30,15 @@ vi.mock("./providerFactory", () => ({
 
 vi.mock("@/services/db/calendars", () => ({
   getCalendarById: vi.fn(),
+  deleteCalendar: vi.fn(),
+  getCalendarsForAccount: vi.fn(),
 }));
 
 vi.mock("@/services/db/calendarEvents", () => ({
   upsertCalendarEvent: vi.fn(),
   deleteCalendarEvent: vi.fn(),
   deleteCalendarEventByAccountAndGoogleId: vi.fn(),
+  deleteEventsForCalendar: vi.fn(),
 }));
 
 vi.mock("@/stores/toastStore", () => ({
@@ -39,6 +50,9 @@ const mockedGetCalendarById = vi.mocked(getCalendarById);
 const mockedUpsert = vi.mocked(upsertCalendarEvent);
 const mockedDelete = vi.mocked(deleteCalendarEvent);
 const mockedDeleteByGoogleId = vi.mocked(deleteCalendarEventByAccountAndGoogleId);
+const mockedDeleteEvents = vi.mocked(deleteEventsForCalendar);
+const mockedDeleteCalendarRow = vi.mocked(deleteCalendarRow);
+const mockedGetCalendarsForAccount = vi.mocked(getCalendarsForAccount);
 const mockedShowToast = vi.mocked(showToast);
 
 const providerData: CalendarEventData = {
@@ -95,7 +109,99 @@ beforeEach(() => {
   mockedUpsert.mockReset();
   mockedDelete.mockReset();
   mockedDeleteByGoogleId.mockReset();
+  mockedDeleteEvents.mockReset();
+  mockedDeleteCalendarRow.mockReset();
+  mockedGetCalendarsForAccount.mockReset();
   mockedShowToast.mockReset();
+});
+
+describe("toStoredAllDayInput", () => {
+  it("turns the inclusive last day into an exclusive end", () => {
+    const stored = toStoredAllDayInput({
+      summary: "Trip",
+      startTime: "2026-12-01",
+      endTime: "2026-12-02",
+      isAllDay: true,
+    });
+
+    expect(stored.startTime).toBe("2026-12-01T00:00");
+    expect(stored.endTime).toBe("2026-12-03T00:00");
+  });
+
+  it("treats a single all-day day as a one-day event", () => {
+    const stored = toStoredAllDayInput({
+      summary: "Job",
+      startTime: "2026-12-01",
+      endTime: "2026-12-01",
+      isAllDay: true,
+    });
+
+    expect(stored.endTime).toBe("2026-12-02T00:00");
+  });
+
+  it("leaves timed events untouched", () => {
+    const input = { summary: "Sync", startTime: "2026-12-03T10:00:00", endTime: "2026-12-03T11:00:00" };
+    expect(toStoredAllDayInput(input)).toBe(input);
+  });
+});
+
+describe("deleteCalendarAction", () => {
+  const calendar = {
+    id: "cal-1",
+    account_id: "acct-1",
+    remote_id: "remote-cal",
+    display_name: "Work",
+  } as never;
+
+  it("deletes the remote calendar, then its local row and events", async () => {
+    const deleteCalendar = vi.fn().mockResolvedValue(undefined);
+    mockedGetProvider.mockResolvedValue({ deleteCalendar } as never);
+
+    const ok = await deleteCalendarAction(calendar);
+
+    expect(ok).toBe(true);
+    expect(deleteCalendar).toHaveBeenCalledWith("remote-cal");
+    expect(mockedDeleteEvents).toHaveBeenCalledWith("cal-1");
+    expect(mockedDeleteCalendarRow).toHaveBeenCalledWith("cal-1");
+    expect(mockedShowToast).toHaveBeenCalledWith("Calendar deleted", { tone: "success" });
+  });
+
+  it("keeps the local calendar when the remote delete fails", async () => {
+    mockedGetProvider.mockResolvedValue({
+      deleteCalendar: vi.fn().mockRejectedValue(new Error("denied")),
+    } as never);
+
+    const ok = await deleteCalendarAction(calendar);
+
+    expect(ok).toBe(false);
+    expect(mockedDeleteCalendarRow).not.toHaveBeenCalled();
+    expect(mockedShowToast).toHaveBeenCalledWith("Failed to delete calendar", { tone: "error" });
+  });
+});
+
+describe("pruneMissingCalendars", () => {
+  it("removes local calendars that no longer exist on the server", async () => {
+    mockedGetCalendarsForAccount.mockResolvedValue([
+      { id: "cal-1", remote_id: "remote-a" },
+      { id: "cal-2", remote_id: "remote-gone" },
+    ] as never);
+
+    const removed = await pruneMissingCalendars("acct-1", ["remote-a"]);
+
+    expect(removed).toEqual(["cal-2"]);
+    expect(mockedDeleteEvents).toHaveBeenCalledWith("cal-2");
+    expect(mockedDeleteCalendarRow).toHaveBeenCalledWith("cal-2");
+    expect(mockedDeleteCalendarRow).not.toHaveBeenCalledWith("cal-1");
+  });
+
+  it("does nothing when every local calendar still exists", async () => {
+    mockedGetCalendarsForAccount.mockResolvedValue([{ id: "cal-1", remote_id: "remote-a" }] as never);
+
+    const removed = await pruneMissingCalendars("acct-1", ["remote-a"]);
+
+    expect(removed).toEqual([]);
+    expect(mockedDeleteCalendarRow).not.toHaveBeenCalled();
+  });
 });
 
 describe("notifyEventsChanged", () => {
@@ -228,5 +334,26 @@ describe("deleteEventOptimistic", () => {
     expect(ok).toBe(false);
     expect(mockedUpsert).toHaveBeenCalledWith(expect.objectContaining({ summary: "Keep me", googleEventId: "remote-1" }));
     expect(mockedShowToast).toHaveBeenCalledWith("Failed to delete event", { tone: "error" });
+  });
+});
+
+describe("createEventOptimistic with all-day input", () => {
+  it("pushes the exclusive end (last day + 1) to the provider", async () => {
+    mockedGetCalendarById.mockResolvedValue({ id: "cal-1", remote_id: "remote-cal" } as never);
+    const createEvent = vi.fn().mockResolvedValue({ ...providerData, isAllDay: true });
+    mockedGetProvider.mockResolvedValue({ createEvent } as never);
+
+    await createEventOptimistic({
+      accountId: "acct-1",
+      calendarId: "cal-1",
+      input: { summary: "验证job", startTime: "2026-12-01", endTime: "2026-12-02", isAllDay: true },
+    });
+
+    expect(createEvent).toHaveBeenCalledWith("remote-cal", {
+      summary: "验证job",
+      startTime: "2026-12-01T00:00",
+      endTime: "2026-12-03T00:00",
+      isAllDay: true,
+    });
   });
 });

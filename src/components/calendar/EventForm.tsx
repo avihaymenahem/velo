@@ -9,7 +9,7 @@ import type { EventDraft } from "@/stores/calendarStore";
 import { searchContacts } from "@/services/db/contacts";
 import type { DbContact } from "@/services/db/contacts";
 import { useT } from "@/i18n";
-import { toLocalDateTimeString, dateKey } from "@/utils/calendarLayout";
+import { toLocalDateTimeString, dateKey, allDayEndToInclusive } from "@/utils/calendarLayout";
 
 export interface EventFormInput extends CreateEventInput {
   calendarId?: string;
@@ -481,7 +481,9 @@ export function eventToDraft(event: DbCalendarEvent): EventDraft {
     startTime: event.is_all_day
       ? dateKey(start)
       : toLocalDateTimeString(start),
-    endTime: event.is_all_day ? dateKey(end) : toLocalDateTimeString(end),
+    // Stored all-day ends are exclusive (midnight after the last day); the
+    // date field shows the last day of the range.
+    endTime: event.is_all_day ? dateKey(allDayEndToInclusive(end)) : toLocalDateTimeString(end),
     isAllDay: Boolean(event.is_all_day),
     attendees,
     recurrence: event.rrule ?? "",

@@ -8,6 +8,9 @@ import {
   startOfDay,
   addDays,
   formatDuration,
+  allDayEndToExclusive,
+  allDayEndToInclusive,
+  normalizeAllDayEnd,
 } from "./calendarLayout";
 
 const DAY = 86400;
@@ -206,5 +209,39 @@ describe("time helpers", () => {
     expect(formatDuration(0, 45 * 60)).toBe("45 分钟");
     expect(formatDuration(0, 2 * 3600)).toBe("2 小时");
     expect(formatDuration(0, 90 * 60)).toBe("1.5 小时");
+  });
+});
+
+describe("all-day end helpers", () => {
+  it("converts the inclusive last day to an exclusive end", () => {
+    const exclusive = allDayEndToExclusive("2026-12-02");
+    expect(exclusive).toEqual(new Date(2026, 11, 3));
+  });
+
+  it("converts a stored exclusive end back to the inclusive last day", () => {
+    const inclusive = allDayEndToInclusive(new Date(2026, 11, 3));
+    expect(dateKey(inclusive)).toBe("2026-12-02");
+  });
+
+  it("normalizes a corrupted all-day row (end == start) to one day", () => {
+    const start = midnight("2026-11-30");
+    const normalized = normalizeAllDayEnd({
+      is_all_day: 1,
+      start_time: start,
+      end_time: start,
+    });
+
+    expect(normalized.end_time).toBe(start + DAY);
+  });
+
+  it("leaves healthy rows untouched", () => {
+    const start = midnight("2026-12-01");
+    const end = midnight("2026-12-03");
+    const event = { is_all_day: 1, start_time: start, end_time: end };
+
+    expect(normalizeAllDayEnd(event)).toBe(event);
+
+    const timed = { is_all_day: 0, start_time: start, end_time: start };
+    expect(normalizeAllDayEnd(timed)).toBe(timed);
   });
 });

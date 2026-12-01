@@ -22,6 +22,8 @@ import { getCalendarProvider, hasCalendarSupport } from "@/services/calendar/pro
 import { parseNaturalLanguageEvent } from "@/services/calendar/naturalLanguageEvents";
 import {
   createEventOptimistic,
+  deleteCalendarAction,
+  pruneMissingCalendars,
   updateEventOptimistic,
 } from "@/services/calendar/calendarActions";
 import type { CalendarEventData } from "@/services/calendar/types";
@@ -37,7 +39,7 @@ import { CalendarReauthBanner } from "./CalendarReauthBanner";
 import { MiniMonth } from "./MiniMonth";
 import { Modal } from "@/components/ui/Modal";
 import { useT } from "@/i18n";
-import { dateKey, parseDateKey } from "@/utils/calendarLayout";
+import { dateKey, parseDateKey, allDayEndToInclusive, normalizeAllDayEnd } from "@/utils/calendarLayout";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -139,7 +141,8 @@ export function CalendarPage() {
     const endTs = Math.floor(end.getTime() / 1000);
     try {
       const visible = await getAllVisibleCalendars();
-      setEvents(await getCalendarEventsAcrossAccounts(visible.map((c) => c.id), startTs, endTs));
+      const rows = await getCalendarEventsAcrossAccounts(visible.map((c) => c.id), startTs, endTs);
+      setEvents(rows.map(normalizeAllDayEnd));
       setCalendars(await getAllCalendars());
     } catch {
       // ignore cache errors
@@ -160,7 +163,7 @@ export function CalendarPage() {
         startTs,
         endTs,
       );
-      setEvents(cached);
+      setEvents(cached.map(normalizeAllDayEnd));
     } catch {
       // ignore cache errors
     }
@@ -209,7 +212,7 @@ export function CalendarPage() {
         startTs,
         endTs,
       );
-      setEvents(fresh);
+      setEvents(fresh.map(normalizeAllDayEnd));
     } catch (err) {
       console.error("Failed to load calendar events:", err);
     } finally {
@@ -315,6 +318,29 @@ export function CalendarPage() {
     setDefaultCalendarId(calendarId);
   }, []);
 
+  const handleDeleteCalendar = useCallback(
+    async (calendar: DbCalendar) => {
+      const email = accountEmailById.get(calendar.account_id) ?? "";
+      const label = calendar.display_name ?? t("Calendar");
+      const name = email ? `${label} (${email})` : label;
+      if (
+        !window.confirm(
+          t("Delete the calendar \u201c{name}\u201d and all of its events on the server?", { name }),
+        )
+      ) {
+        return;
+      }
+      const deleted = await deleteCalendarAction(calendar);
+      if (!deleted) return;
+      if (defaultCalendarId === calendar.id) {
+        await setSetting("default_calendar_id", "");
+        setDefaultCalendarId("");
+      }
+      await loadEvents();
+    },
+    [accountEmailById, defaultCalendarId, loadEvents, t],
+  );
+
   const handleCreateInput = useCallback(
     async (input: EventFormInput) => {
       const target =
@@ -347,10 +373,12 @@ export function CalendarPage() {
   const handleMove = useCallback(
     (event: DbCalendarEvent, newStart: Date, newEnd: Date) => {
       if (event.is_all_day) {
-        // Keep all-day semantics: date-only strings, calendar end day = last day.
+        // The form contract wants date-only strings whose end is the LAST day of
+        // the range; newEnd still carries the stored exclusive end, so step it
+        // back one day (calendarActions re-adds it on the way out).
         void updateEventOptimistic(event, {
           startTime: dateKey(newStart),
-          endTime: dateKey(newEnd),
+          endTime: dateKey(allDayEndToInclusive(newEnd)),
           isAllDay: true,
         });
       } else {
@@ -446,6 +474,7 @@ export function CalendarPage() {
                   await setCalendarVisibility(calendarId, visible);
                   await reloadFromDb();
                 }}
+                onDeleteCalendar={handleDeleteCalendar}
               />
             </div>
           </div>
@@ -559,6 +588,14 @@ async function syncAccountCalendars(accountId: string, start: Date, end: Date): 
       color: cal.color,
       isPrimary: cal.isPrimary,
     });
+  }
+  // Drop local rows for calendars the server no longer has. A failed or empty
+  // listing must never be read as "everything was deleted", hence the guard.
+  if (remoteCalendars.length > 0) {
+    await pruneMissingCalendars(
+      accountId,
+      remoteCalendars.map((cal) => cal.remoteId),
+    );
   }
 
   const localCalendars = (await getCalendarsForAccount(accountId)).filter(

@@ -133,6 +133,13 @@ export const calendar: Record<string, string> = {
   // Event reminders
   "Event reminder": "事件提醒",
 
+  // Deleting a whole calendar (CalendarList)
+  "Delete calendar": "删除日历",
+  "Delete the calendar “{name}” and all of its events on the server?":
+    "删除日历“{name}”及其在服务器上的全部事件？",
+  "Calendar deleted": "日历已删除",
+  "Failed to delete calendar": "删除日历失败",
+
   // .ics import (AttachmentList)
   "Add to calendar": "添加到日历",
   "Could not read calendar invite": "无法读取日历邀请",

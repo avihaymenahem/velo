@@ -9,7 +9,7 @@ import type { UpdateEventInput } from "@/services/calendar/types";
 import { useT, type TFunction } from "@/i18n";
 import { EventForm, eventToDraft, type EventFormInput } from "./EventForm";
 import { calendarColor } from "./colors";
-import { isSameDay } from "@/utils/calendarLayout";
+import { isSameDay, allDayEndToInclusive } from "@/utils/calendarLayout";
 
 interface EventDetailModalProps {
   event: DbCalendarEvent;
@@ -43,6 +43,8 @@ export function EventDetailModal({ event, calendars, onClose }: EventDetailModal
   const color = calendarColor(calendar?.color);
   const start = new Date(event.start_time * 1000);
   const end = new Date(event.end_time * 1000);
+  // Stored all-day ends are exclusive; show the last day of the range.
+  const allDayEnd = allDayEndToInclusive(end);
 
   const attendees: string[] = (() => {
     try {
@@ -59,9 +61,9 @@ export function EventDetailModal({ event, calendars, onClose }: EventDetailModal
   })();
 
   const timeLabel = event.is_all_day
-    ? isSameDay(start, end)
+    ? isSameDay(start, allDayEnd)
       ? t("All day")
-      : `${formatDate(start)} – ${formatDate(end)} · ${t("All day")}`
+      : `${formatDate(start)} – ${formatDate(allDayEnd)} · ${t("All day")}`
     : isSameDay(start, end)
       ? `${formatDate(start)} ${formatTime(start)} – ${formatTime(end)}`
       : `${formatDate(start)} ${formatTime(start)} – ${formatDate(end)} ${formatTime(end)}`;

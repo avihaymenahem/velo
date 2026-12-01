@@ -10,6 +10,7 @@ import { imapStartWatch, imapStopWatch } from "../imap/tauriCommands";
 import { clearAllFolderSyncStates } from "../db/folderSyncState";
 import { ensureFreshToken } from "../oauth/oauthTokenManager";
 import { hasCalendarSupport, getCalendarProvider } from "../calendar/providerFactory";
+import { pruneMissingCalendars } from "../calendar/calendarActions";
 import { getVisibleCalendars, upsertCalendar, updateCalendarSyncToken } from "../db/calendars";
 import { upsertCalendarEvent, deleteEventByRemoteId } from "../db/calendarEvents";
 
@@ -175,6 +176,16 @@ async function syncCalendarForAccount(accountId: string): Promise<void> {
         color: cal.color,
         isPrimary: cal.isPrimary,
       });
+    }
+
+    // Reconcile: calendars removed on the server (another client, the web UI)
+    // are dropped locally, or the next pass would keep them around forever.
+    // An empty listing is treated as "no answer", never as "delete everything".
+    if (calendarInfos.length > 0) {
+      await pruneMissingCalendars(
+        accountId,
+        calendarInfos.map((cal) => cal.remoteId),
+      );
     }
 
     // Sync events for each visible calendar

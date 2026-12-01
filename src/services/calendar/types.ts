@@ -74,6 +74,13 @@ export interface CalendarProvider {
   updateEvent(calendarRemoteId: string, remoteEventId: string, event: UpdateEventInput, etag?: string): Promise<CalendarEventData>;
   deleteEvent(calendarRemoteId: string, remoteEventId: string, etag?: string): Promise<void>;
 
+  /**
+   * Delete the whole calendar on the server. Optional: a provider that cannot
+   * do this refuses, so the local row is kept instead of being resurrected by
+   * the next discovery sync.
+   */
+  deleteCalendar?(calendarRemoteId: string): Promise<void>;
+
   syncEvents(calendarRemoteId: string, syncToken?: string): Promise<CalendarSyncResult>;
 
   testConnection(): Promise<{ success: boolean; message: string }>;

@@ -1,4 +1,4 @@
-import { generateVEvent, parseVEvent } from "./icalHelper";
+import { generateVEvent, parseVEvent, patchVEvent } from "./icalHelper";
 import type { CreateEventInput } from "./types";
 
 beforeEach(() => {
@@ -60,6 +60,20 @@ describe("generateVEvent", () => {
     expect(result).toContain("DTSTART;VALUE=DATE:20251225");
     expect(result).toContain("DTEND;VALUE=DATE:20251226");
     expect(result).not.toContain("DTSTART:2025");
+  });
+
+  it("treats date-only strings as local dates so the days do not shift", () => {
+    const event: CreateEventInput = {
+      summary: "Trip",
+      startTime: "2026-12-01",
+      endTime: "2026-12-03",
+      isAllDay: true,
+    };
+
+    const result = generateVEvent(event);
+
+    expect(result).toContain("DTSTART;VALUE=DATE:20261201");
+    expect(result).toContain("DTEND;VALUE=DATE:20261203");
   });
 
   it("includes description when provided", () => {
@@ -206,6 +220,23 @@ describe("parseVEvent", () => {
     const expectedEnd = Math.floor(new Date(2025, 6, 3).getTime() / 1000);
     expect(result.startTime).toBe(expectedStart);
     expect(result.endTime).toBe(expectedEnd);
+  });
+
+  it("repairs an illegal all-day DTEND that is not after DTSTART", () => {
+    const ical = [
+      "BEGIN:VEVENT",
+      "UID:allday-same-day",
+      "SUMMARY:One day job",
+      "DTSTART;VALUE=DATE:20261130",
+      "DTEND;VALUE=DATE:20261130",
+      "END:VEVENT",
+    ].join("\r\n");
+
+    const result = parseVEvent(ical);
+
+    expect(result.isAllDay).toBe(true);
+    expect(result.startTime).toBe(Math.floor(new Date(2026, 10, 30).getTime() / 1000));
+    expect(result.endTime).toBe(result.startTime + 86400);
   });
 
   it("parses description and location", () => {
@@ -658,3 +689,123 @@ describe("parseVEvent RRULE and VALARM", () => {
     expect(parsed.summary).toBe("Round trip");
   });
 });
+
+describe("patchVEvent", () => {
+  // A realistic server-side event carrying properties the app does not model.
+  const ORIGINAL = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//NetEase//Calendar//CN",
+    "BEGIN:VTIMEZONE",
+    "TZID:Asia/Shanghai",
+    "BEGIN:STANDARD",
+    "TZOFFSETFROM:+0800",
+    "TZOFFSETTO:+0800",
+    "TZNAME:CST",
+    "DTSTART:19700101T000000",
+    "END:STANDARD",
+    "END:VTIMEZONE",
+    "BEGIN:VEVENT",
+    "UID:patch-uid-1",
+    "SUMMARY:Old Summary",
+    "ORGANIZER;CN=Boss:mailto:boss@example.com",
+    "TRANSP:OPAQUE",
+    "SEQUENCE:0",
+    "CREATED:20261130T135644Z",
+    "LAST-MODIFIED:20261130T135644Z",
+    "DTSTAMP:20261130T135644Z",
+    "DTSTART;VALUE=DATE:20261130",
+    "DTEND;VALUE=DATE:20261130",
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    "TRIGGER:-PT10M",
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  it("rewrites only the changed properties and preserves everything else", () => {
+    const patched = patchVEvent(ORIGINAL, {
+      summary: "New Summary",
+      startTime: new Date(2026, 11, 1).toISOString(),
+      endTime: new Date(2026, 11, 3).toISOString(),
+      isAllDay: true,
+    });
+
+    // Changed fields:
+    expect(patched).toContain("SUMMARY:New Summary");
+    expect(patched).toContain("DTSTART;VALUE=DATE:20261201");
+    expect(patched).toContain("DTEND;VALUE=DATE:20261203");
+    expect(patched).not.toContain("SUMMARY:Old Summary");
+
+    // Preserved server data:
+    expect(patched).toContain("ORGANIZER;CN=Boss:mailto:boss@example.com");
+    expect(patched).toContain("TZID:Asia/Shanghai");
+    expect(patched).toContain("BEGIN:VTIMEZONE");
+    expect(patched).toContain("TRANSP:OPAQUE");
+    expect(patched).toContain("CREATED:20261130T135644Z");
+
+    // Update bookkeeping: SEQUENCE bumped, stamps refreshed to now (fake clock).
+    expect(patched).toContain("SEQUENCE:1");
+    expect(patched).toContain("DTSTAMP:20250615T100000Z");
+    expect(patched).toContain("LAST-MODIFIED:20250615T100000Z");
+  });
+
+  it("drops stale alarms and re-adds a single one only when a reminder is set", () => {
+    // No reminder in merged -> old VALARM removed.
+    const noAlarm = patchVEvent(ORIGINAL, {
+      summary: "No alarm",
+      startTime: new Date(2026, 10, 30).toISOString(),
+      endTime: new Date(2026, 11, 1).toISOString(),
+      isAllDay: true,
+    });
+    expect(noAlarm).not.toContain("BEGIN:VALARM");
+
+    // Reminder in merged -> exactly one fresh VALARM.
+    const withAlarm = patchVEvent(ORIGINAL, {
+      summary: "With alarm",
+      startTime: new Date(2026, 10, 30).toISOString(),
+      endTime: new Date(2026, 11, 1).toISOString(),
+      isAllDay: true,
+      reminderMinutes: 30,
+    });
+    expect(withAlarm.match(/BEGIN:VALARM/g)).toHaveLength(1);
+    expect(withAlarm).toContain("TRIGGER:-PT30M");
+  });
+
+  it("appends a modelled property that the original lacked", () => {
+    const patched = patchVEvent(ORIGINAL, {
+      summary: "Add description",
+      description: "Now with details",
+      startTime: new Date(2026, 10, 30).toISOString(),
+      endTime: new Date(2026, 11, 1).toISOString(),
+      isAllDay: true,
+    });
+
+    expect(patched).toContain("DESCRIPTION:Now with details");
+    // Still a single well-formed event envelope.
+    expect(patched.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+    expect(patched.match(/END:VEVENT/g)).toHaveLength(1);
+  });
+
+  it("removes a property when the merged value is cleared", () => {
+    const withLoc = patchVEvent(ORIGINAL, {
+      summary: "Has location",
+      location: "Room 1",
+      startTime: new Date(2026, 10, 30).toISOString(),
+      endTime: new Date(2026, 11, 1).toISOString(),
+      isAllDay: true,
+    });
+    expect(withLoc).toContain("LOCATION:Room 1");
+
+    const cleared = patchVEvent(withLoc, {
+      summary: "Has location",
+      location: undefined,
+      startTime: new Date(2026, 10, 30).toISOString(),
+      endTime: new Date(2026, 11, 1).toISOString(),
+      isAllDay: true,
+    });
+    expect(cleared).not.toContain("LOCATION:");
+  });
+});
+
