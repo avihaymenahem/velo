@@ -9,6 +9,8 @@ import { getSetting } from "@/services/db/settings";
 import type { DbMessage } from "@/services/db/messages";
 import type { DecisionClient, DecisionQuestion } from "./types";
 import { callLlm, type DataLevel } from "./llmGateway";
+import { classifyWithAi } from "@/services/classifier";
+import { createVeloClassifyModels } from "@/services/classifier/adapters/veloCategoryModel";
 import type { TFunction } from "@/i18n";
 import {
   SUMMARIZE_PROMPT,
@@ -17,7 +19,6 @@ import {
   IMPROVE_PROMPT,
   SHORTEN_PROMPT,
   FORMALIZE_PROMPT,
-  CATEGORIZE_PROMPT,
   SMART_REPLY_PROMPT,
   ASK_INBOX_PROMPT,
   SMART_LABEL_PROMPT,
@@ -195,12 +196,14 @@ export async function askInbox(
 const DEFAULT_JET_CATEGORY_CONFIDENCE = 0.5;
 const DEFAULT_JET_PRIORITY_CONFIDENCE = 0.45;
 const DEFAULT_JET_SMART_LABEL_THRESHOLD = 0.5;
+const DEFAULT_JET_NOTIFY_CONFIDENCE = 0.5;
 const JET_STATE_SNIPPET_CHARS = 1200;
 
 interface JetThresholds {
   category: number;
   priority: number;
   smartLabel: number;
+  notify: number;
 }
 
 function parseThreshold(value: string | null, fallback: number): number {
@@ -211,15 +214,17 @@ function parseThreshold(value: string | null, fallback: number): number {
 
 /** Read the user's confidence thresholds once per classification batch. */
 async function getJetThresholds(): Promise<JetThresholds> {
-  const [category, priority, smartLabel] = await Promise.all([
+  const [category, priority, smartLabel, notify] = await Promise.all([
     getSetting("jet_category_confidence"),
     getSetting("jet_priority_confidence"),
     getSetting("jet_smart_label_threshold"),
+    getSetting("jet_notify_confidence"),
   ]);
   return {
     category: parseThreshold(category, DEFAULT_JET_CATEGORY_CONFIDENCE),
     priority: parseThreshold(priority, DEFAULT_JET_PRIORITY_CONFIDENCE),
     smartLabel: parseThreshold(smartLabel, DEFAULT_JET_SMART_LABEL_THRESHOLD),
+    notify: parseThreshold(notify, DEFAULT_JET_NOTIFY_CONFIDENCE),
   };
 }
 
@@ -270,103 +275,45 @@ const JET_PRIORITY_QUESTION: DecisionQuestion = {
   },
 };
 
+const JET_NOTIFY_QUESTION: DecisionQuestion = {
+  type: "choice",
+  instructions:
+    "Decide whether this email should interrupt the user with a desktop notification right now.",
+  criteria: {
+    notify:
+      "The user needs to see this soon: a direct question or request addressed to them, a deadline today or tomorrow, a meeting change, or a security/account alert",
+    silent:
+      "Marketing, newsletters, automated notifications, receipts, social updates, or mass mail the user can read later",
+  },
+};
+
 const VALID_CATEGORIES = new Set(["Primary", "Updates", "Promotions", "Social", "Newsletters"]);
 
-async function categorizeThreadsWithLlm(threads: JetThreadInput[]): Promise<Map<string, string>> {
-  // Metadata lines are always sent (even at L0); the full lines below carry
-  // the snippets and are dropped or redacted per the feature's data level.
-  const metaLines = threads.map(
-    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject}</email_content>`,
-  );
-  const fullLines = threads.map(
-    (t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`,
-  );
-
-  const validThreadIds = new Set(threads.map((t) => t.id));
-
-  const result = (
-    await callLlm("auto_categorize", CATEGORIZE_PROMPT, {
-      meta: metaLines.join("\n"),
-      body: fullLines.join("\n"),
-    })
-  ).text;
-  const categories = new Map<string, string>();
-
-  for (const line of result.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const colonIdx = trimmed.indexOf(":");
-    if (colonIdx === -1) continue;
-    const threadId = trimmed.slice(0, colonIdx).trim();
-    const category = trimmed.slice(colonIdx + 1).trim();
-    // Validate: only accept known thread IDs and valid categories
-    if (threadId && category && validThreadIds.has(threadId) && VALID_CATEGORIES.has(category)) {
-      categories.set(threadId, category);
-    }
-  }
-
-  return categories;
-}
-
-async function categorizeThreadsWithJet(
-  client: DecisionClient,
-  threads: JetThreadInput[],
-  confidenceThreshold: number,
-): Promise<Map<string, string>> {
-  const decided = new Map<string, string>();
-  const bestEffort = new Map<string, string>();
-  const needsLlm: JetThreadInput[] = [];
-
-  // The model classifies one email at a time reliably; a shared state across
-  // several emails collapses to the same answer.
-  for (const thread of threads) {
-    try {
-      const { answers } = await client.decide(formatJetState(thread), {
-        category: JET_CATEGORY_QUESTION,
-      });
-      const answer = answers.category;
-      if (answer?.type === "choice" && VALID_CATEGORIES.has(answer.choice)) {
-        if (answer.confidence >= confidenceThreshold) {
-          decided.set(thread.id, answer.choice);
-        } else {
-          bestEffort.set(thread.id, answer.choice);
-          needsLlm.push(thread);
-        }
-      } else {
-        needsLlm.push(thread);
-      }
-    } catch {
-      needsLlm.push(thread);
-    }
-  }
-
-  if (needsLlm.length > 0) {
-    if (await isAiAvailable()) {
-      const fallback = await categorizeThreadsWithLlm(needsLlm);
-      for (const [id, category] of fallback) {
-        decided.set(id, category);
-      }
-    } else {
-      // Jet is the only configured backend: keep its best guess.
-      for (const thread of needsLlm) {
-        const guess = bestEffort.get(thread.id);
-        if (guess) decided.set(thread.id, guess);
-      }
-    }
-  }
-
-  return decided;
-}
-
+/**
+ * Refine thread categories with AI (local decision model first, chat LLM
+ * fallback). The judgment logic lives in `@/services/classifier`; this wrapper
+ * only adapts the thread shape and collapses results to id → category.
+ */
 export async function categorizeThreads(threads: JetThreadInput[]): Promise<Map<string, string>> {
-  if (threads.length > 0 && (await isDecisionAvailable())) {
-    const client = await getJetDecisionClient();
-    if (client) {
-      const thresholds = await getJetThresholds();
-      return categorizeThreadsWithJet(client, threads, thresholds.category);
-    }
+  if (threads.length === 0) return new Map();
+
+  const results = await classifyWithAi(
+    threads.map((t) => ({
+      threadId: t.id,
+      labelIds: [],
+      fromAddress: t.fromAddress || null,
+      listUnsubscribe: null,
+      subject: t.subject,
+      snippet: t.snippet,
+    })),
+    await createVeloClassifyModels(),
+  );
+
+  const categories = new Map<string, string>();
+  for (const [threadId, result] of results) {
+    categories.set(threadId, result.category);
   }
-  return categorizeThreadsWithLlm(threads);
+  return categories;
 }
 
 const VALID_PRIORITIES = new Set(["urgent", "action", "fyi", "low"]);
@@ -481,6 +428,65 @@ export async function prioritizeThreads(
     }
   }
   return prioritizeThreadsWithLlm(threads);
+}
+
+export interface NotificationDecision {
+  category: string;
+  notify: "notify" | "silent";
+  confidence: number;
+}
+
+/**
+ * One Jet call that classifies the email and decides whether it deserves a
+ * desktop notification. Asking for both in the same request keeps the
+ * notification path free of the category/priority race in the sync pipeline:
+ * a freshly synced thread often has no stored category yet.
+ *
+ * Returns null when Jet is unavailable, the answers are not confident enough,
+ * or the response is malformed — callers then fall back to the pure
+ * shouldNotifyForMessage rules.
+ */
+export async function decideNotification(
+  thread: JetThreadInput,
+): Promise<NotificationDecision | null> {
+  try {
+    if (!(await isDecisionAvailable())) return null;
+    const client = await getJetDecisionClient();
+    if (!client) return null;
+
+    const thresholds = await getJetThresholds();
+    const { answers } = await client.decide(formatJetState(thread), {
+      category: JET_CATEGORY_QUESTION,
+      notify: JET_NOTIFY_QUESTION,
+    });
+
+    const categoryAnswer = answers.category;
+    const notifyAnswer = answers.notify;
+
+    if (categoryAnswer?.type !== "choice" || !VALID_CATEGORIES.has(categoryAnswer.choice)) {
+      return null;
+    }
+    if (
+      notifyAnswer?.type !== "choice" ||
+      (notifyAnswer.choice !== "notify" && notifyAnswer.choice !== "silent")
+    ) {
+      return null;
+    }
+    if (
+      categoryAnswer.confidence < thresholds.category ||
+      notifyAnswer.confidence < thresholds.notify
+    ) {
+      return null;
+    }
+
+    return {
+      category: categoryAnswer.choice,
+      notify: notifyAnswer.choice,
+      confidence: Math.min(categoryAnswer.confidence, notifyAnswer.confidence),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

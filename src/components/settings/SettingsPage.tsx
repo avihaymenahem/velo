@@ -27,6 +27,7 @@ import {
   Check,
   Mail,
   Info,
+  Layers,
   ExternalLink,
   Github,
   Scale,
@@ -46,7 +47,13 @@ import { SubscriptionManager } from "./SubscriptionManager";
 import { SmartFolderEditor } from "./SmartFolderEditor";
 import { QuickStepEditor } from "./QuickStepEditor";
 import { SmartLabelEditor } from "./SmartLabelEditor";
+import { PriorityGraphEditor } from "./PriorityGraphEditor";
+import { getRuleGraph } from "@/services/db/priorityGraph";
+import { applyRuleGraphToInbox } from "@/services/priority/graphTestRun";
 import { AiPrivacySettings } from "./AiPrivacySettings";
+import { CategoryManager } from "./CategoryManager";
+import { UnifiedRulesManager } from "./UnifiedRulesManager";
+import { Workflow } from "lucide-react";
 import { SHORTCUTS, getDefaultKeyMap } from "@/constants/shortcuts";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { COLOR_THEMES } from "@/constants/themes";
@@ -57,7 +64,7 @@ import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
 import appIcon from "@/assets/icon.png";
 
-type SettingsTab = "general" | "notifications" | "composing" | "mail-rules" | "people" | "accounts" | "shortcuts" | "ai" | "about";
+type SettingsTab = "general" | "notifications" | "composing" | "mail-rules" | "people" | "accounts" | "shortcuts" | "ai" | "categories" | "automation" | "about";
 
 const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "general", label: "General", icon: Settings },
@@ -68,6 +75,8 @@ const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "accounts", label: "Accounts", icon: UserCircle },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
   { id: "ai", label: "AI", icon: Sparkles },
+  { id: "categories", label: "Categories", icon: Layers },
+  { id: "automation", label: "Automation", icon: Workflow },
   { id: "about", label: "About", icon: Info },
 ];
 
@@ -113,6 +122,9 @@ export function SettingsPage() {
   const [phishingDetectionEnabled, setPhishingDetectionEnabled] = useState(true);
   const [phishingSensitivity, setPhishingSensitivity] = useState<"low" | "default" | "high">("default");
   const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [showRuleGraph, setShowRuleGraph] = useState(false);
+  const [ruleGraphApplying, setRuleGraphApplying] = useState(false);
+  const [ruleGraphMessage, setRuleGraphMessage] = useState<string | null>(null);
   const [aiProvider, setAiProvider] = useState<"claude" | "openai" | "gemini" | "ollama" | "copilot" | "custom">("claude");
   const [claudeApiKey, setClaudeApiKey] = useState("");
   const [openaiApiKey, setOpenaiApiKey] = useState("");
@@ -150,6 +162,7 @@ export function SettingsPage() {
   const [jetCategoryConfidence, setJetCategoryConfidence] = useState("0.50");
   const [jetPriorityConfidence, setJetPriorityConfidence] = useState("0.45");
   const [jetSmartLabelThreshold, setJetSmartLabelThreshold] = useState("0.50");
+  const [jetNotifyConfidence, setJetNotifyConfidence] = useState("0.50");
   const [styleAnalyzing, setStyleAnalyzing] = useState(false);
   const [styleAnalyzeDone, setStyleAnalyzeDone] = useState(false);
   const [cacheMaxMb, setCacheMaxMb] = useState("500");
@@ -159,8 +172,8 @@ export function SettingsPage() {
   const [proxyUrl, setProxyUrl] = useState("");
   const [proxyTesting, setProxyTesting] = useState(false);
   const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; latencyMs?: number; error?: string } | null>(null);
-  const [autoArchiveCategories, setAutoArchiveCategories] = useState<Set<string>>(() => new Set());
   const [smartNotifications, setSmartNotifications] = useState(true);
+  const [smartNotifyUseJet, setSmartNotifyUseJet] = useState(true);
   const [notifyCategories, setNotifyCategories] = useState<Set<string>>(() => new Set(["Primary"]));
   const [vipSenders, setVipSenders] = useState<{ email_address: string; display_name: string | null }[]>([]);
   const [newVipEmail, setNewVipEmail] = useState("");
@@ -337,16 +350,14 @@ export function SettingsPage() {
       if (jetPriVal) setJetPriorityConfidence(jetPriVal);
       const jetLabelVal = await getSetting("jet_smart_label_threshold");
       if (jetLabelVal) setJetSmartLabelThreshold(jetLabelVal);
-
-      // Load auto-archive categories
-      const autoArchive = await getSetting("auto_archive_categories");
-      if (autoArchive) {
-        setAutoArchiveCategories(new Set(autoArchive.split(",").map((s) => s.trim()).filter(Boolean)));
-      }
+      const jetNotifyVal = await getSetting("jet_notify_confidence");
+      if (jetNotifyVal) setJetNotifyConfidence(jetNotifyVal);
 
       // Load smart notification settings
       const smartNotif = await getSetting("smart_notifications");
       setSmartNotifications(smartNotif !== "false");
+      const smartNotifJet = await getSetting("smart_notify_use_jet");
+      setSmartNotifyUseJet(smartNotifJet !== "false");
       const notifCats = await getSetting("notify_categories");
       if (notifCats) {
         setNotifyCategories(new Set(notifCats.split(",").map((s) => s.trim()).filter(Boolean)));
@@ -837,6 +848,16 @@ export function SettingsPage() {
                         await setSetting("smart_notifications", newVal ? "true" : "false");
                       }}
                     />
+                    <ToggleRow
+                      label={t("Let Jet fine-filter notifications")}
+                      description={t("Inside the allowed categories, the local decision model decides whether each email is worth interrupting you. Only applies when the local decision model is enabled.")}
+                      checked={smartNotifyUseJet}
+                      onToggle={async () => {
+                        const newVal = !smartNotifyUseJet;
+                        setSmartNotifyUseJet(newVal);
+                        await setSetting("smart_notify_use_jet", newVal ? "true" : "false");
+                      }}
+                    />
                   </Section>
 
                   {smartNotifications && (
@@ -994,6 +1015,48 @@ export function SettingsPage() {
 
               {activeTab === "mail-rules" && (
                 <>
+                  <Section title={t("Action Rules")}>
+                    <p className="text-xs text-text-tertiary mb-3">
+                      {t("Decide how each inbox email is sorted into Urgent, Action, FYI, or Low. Needs Action shows only unread Urgent and Action mail.")}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="primary" size="sm" onClick={() => setShowRuleGraph(true)}>
+                        {t("Edit rule graph")}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={ruleGraphApplying}
+                        onClick={async () => {
+                          const acc = accounts.find((a) => a.isActive);
+                          if (!acc) {
+                            setRuleGraphMessage(t("Add an account first"));
+                            return;
+                          }
+                          setRuleGraphApplying(true);
+                          setRuleGraphMessage(null);
+                          try {
+                            const g = await getRuleGraph();
+                            const res = await applyRuleGraphToInbox(g, acc.id, 500);
+                            setRuleGraphMessage(
+                              t("Re-graded {count} emails ({skipped} kept manual)", {
+                                count: res.updated,
+                                skipped: res.skippedManual,
+                              }),
+                            );
+                          } catch {
+                            setRuleGraphMessage(t("Apply failed"));
+                          } finally {
+                            setRuleGraphApplying(false);
+                          }
+                        }}
+                      >
+                        {ruleGraphApplying ? t("Applying…") : t("Apply to inbox")}
+                      </Button>
+                      {ruleGraphMessage && <span className="text-xs text-text-tertiary">{ruleGraphMessage}</span>}
+                    </div>
+                  </Section>
+
                   {isImapActiveAccount ? (
                     <Section title={t("Labels")}>
                       <p className="text-xs text-text-tertiary mb-3">
@@ -1578,7 +1641,7 @@ export function SettingsPage() {
                           onChange={(e) => setJetModel(e.target.value)}
                           placeholder="jet-0.6b"
                         />
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-2 gap-2">
                           <TextField
                             label={t("Category confidence")}
                             size="md"
@@ -1601,6 +1664,14 @@ export function SettingsPage() {
                             type="number"
                             value={jetSmartLabelThreshold}
                             onChange={(e) => setJetSmartLabelThreshold(e.target.value)}
+                            placeholder="0.50"
+                          />
+                          <TextField
+                            label={t("Notify confidence")}
+                            size="md"
+                            type="number"
+                            value={jetNotifyConfidence}
+                            onChange={(e) => setJetNotifyConfidence(e.target.value)}
                             placeholder="0.50"
                           />
                         </div>
@@ -1631,6 +1702,10 @@ export function SettingsPage() {
                               await setSetting(
                                 "jet_smart_label_threshold",
                                 String(clampThreshold(jetSmartLabelThreshold, 0.5)),
+                              );
+                              await setSetting(
+                                "jet_notify_confidence",
+                                String(clampThreshold(jetNotifyConfidence, 0.5)),
                               );
                               const trimmedKey = jetApiKey.trim();
                               if (trimmedKey) {
@@ -1715,6 +1790,12 @@ export function SettingsPage() {
                         await setSetting("ai_auto_prioritize", newVal ? "true" : "false");
                       }}
                     />
+                    <p className="text-xs text-text-tertiary -mt-1 mb-3">
+                      {t("Rules are managed in Mail Rules → Action Rules.")}{" "}
+                      <button className="text-accent hover:underline" onClick={() => setActiveTab("mail-rules")}>
+                        {t("Open Action Rules")}
+                      </button>
+                    </p>
                     <ToggleRow
                       label={t("Auto-file inbox (IMAP folders)")}
                       description={t("Let AI assign new inbox threads to your IMAP folders — local labels only, mail is never moved on the server")}
@@ -1797,30 +1878,6 @@ export function SettingsPage() {
                     )}
                   </Section>
 
-                  <Section title={t("Categories")}>
-                    <p className="text-xs text-text-tertiary mb-1">
-                      {t("Incoming emails are automatically sorted using rule-based heuristics (labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.")}
-                    </p>
-                    <p className="text-xs text-text-tertiary mb-3">
-                      {t("Enable auto-archive to skip the inbox for specific categories.")}
-                    </p>
-                    {(["Updates", "Promotions", "Social", "Newsletters"] as const).map((cat) => (
-                      <ToggleRow
-                        key={cat}
-                        label={t("Auto-archive {category}", { category: t(cat) })}
-                        description={t("Skip inbox for {category} emails", { category: t(cat) })}
-                        checked={autoArchiveCategories.has(cat)}
-                        onToggle={async () => {
-                          const next = new Set(autoArchiveCategories);
-                          if (next.has(cat)) next.delete(cat);
-                          else next.add(cat);
-                          setAutoArchiveCategories(next);
-                          await setSetting("auto_archive_categories", [...next].join(","));
-                        }}
-                      />
-                    ))}
-                  </Section>
-
                   <Section title={t("Bundling & Delivery Schedules")}>
                     <p className="text-xs text-text-tertiary mb-3">
                       {t("Collapse categories into a single row in the inbox. Optionally set a delivery schedule to batch emails.")}
@@ -1829,6 +1886,10 @@ export function SettingsPage() {
                   </Section>
                 </>
               )}
+
+              {activeTab === "categories" && <CategoryManager />}
+
+              {activeTab === "automation" && <UnifiedRulesManager />}
 
               {activeTab === "about" && (
                 <>
@@ -1840,6 +1901,7 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+      {showRuleGraph && <PriorityGraphEditor onClose={() => setShowRuleGraph(false)} />}
     </div>
   );
 }

@@ -32,7 +32,7 @@ export async function categorizeNewThreads(accountId: string): Promise<void> {
 
     if (categories.size > 0) {
       // Store results (setThreadCategoriesBatch respects manual overrides)
-      await setThreadCategoriesBatch(accountId, categories);
+      await setThreadCategoriesBatch(accountId, categories, "llm");
     }
 
     // Mark the whole batch as AI-processed (even threads the LLM skipped keep

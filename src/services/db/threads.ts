@@ -383,6 +383,30 @@ export async function getThreadById(
   return rows[0];
 }
 
+/**
+ * Fetch a thread by id without requiring the owning account id (the threads
+ * table is keyed by (account_id, id), but thread ids are effectively unique —
+ * IMAP ids embed the account, Gmail ids are per-mailbox hex). Used by the
+ * reading pane to open a thread that is not in the currently loaded list, e.g.
+ * one that was recategorized out of the active view, opened from search
+ * results, or reached via a deep link.
+ */
+export async function getThreadByIdGlobal(
+  threadId: string,
+): Promise<DbThread | undefined> {
+  const db = await getDb();
+  const rows = await db.select<DbThread[]>(
+    `SELECT t.*, m.from_name, m.from_address, tp.priority as priority, tp.reason as priority_reason FROM threads t
+     LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
+     LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+     WHERE t.id = $1
+     LIMIT 1`,
+    [threadId],
+  );
+  return rows[0];
+}
+
 export async function getThreadCountForAccount(accountId: string): Promise<number> {
   const db = await getDb();
   const rows = await db.select<{ count: number }[]>(

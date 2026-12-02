@@ -60,6 +60,7 @@ vi.mock("../db/threads", () => ({
   recomputeThreadAggregates: vi.fn(),
   recomputeThreadFlags: vi.fn(),
   deleteThread: vi.fn(),
+  getMutedThreadIds: vi.fn(async () => new Set<string>()),
 }));
 vi.mock("../db/attachments", () => ({
   upsertAttachment: vi.fn(),
@@ -85,6 +86,19 @@ vi.mock("../db/settings", () => ({
 }));
 vi.mock("../db/pendingOperations", () => ({
   getPendingOpsForResource: vi.fn(() => []),
+}));
+vi.mock("../db/notificationVips", () => ({
+  getVipSenders: vi.fn(async () => new Set<string>()),
+}));
+vi.mock("../db/threadCategories", () => ({
+  getThreadCategory: vi.fn(async () => null),
+}));
+vi.mock("../db/threadPriorities", () => ({
+  getThreadPriority: vi.fn(async () => null),
+}));
+vi.mock("../notifications/notificationManager", () => ({
+  queueNewEmailNotification: vi.fn(),
+  shouldNotifyForNewMessage: vi.fn(async () => true),
 }));
 
 import {
@@ -128,6 +142,7 @@ import { upsertFolderSyncState, getAllFolderSyncStates } from "../db/folderSyncS
 import { getPendingOpsForResource } from "../db/pendingOperations";
 import { getSetting } from "../db/settings";
 import { isEagerSyncFolder, sortFoldersBySyncPriority } from "./folderMapper";
+import { queueNewEmailNotification, shouldNotifyForNewMessage } from "../notifications/notificationManager";
 
 describe("imapMessageToParsedMessage", () => {
   it("converts basic IMAP message to ParsedMessage format", () => {
@@ -949,6 +964,37 @@ describe("imapDeltaSync", () => {
     // All three messages (1 INBOX + 2 Archive) are stored and returned
     expect(result.messages).toHaveLength(3);
     expect(result.messages.map((m) => m.id)).toContain("imap-acc-1-INBOX-101");
+  });
+
+  it("notifies for a new unread INBOX message", async () => {
+    setupInboxNewMailAndArchiveResync();
+
+    await imapDeltaSync("acc-1");
+
+    expect(vi.mocked(shouldNotifyForNewMessage)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: "acc-1",
+        fromAddress: "sender@example.com",
+        subject: "New inbox mail",
+      }),
+    );
+    expect(vi.mocked(queueNewEmailNotification)).toHaveBeenCalledWith(
+      "Sender Name",
+      "New inbox mail",
+      expect.any(String),
+      "acc-1",
+      "sender@example.com",
+    );
+  });
+
+  it("does not notify for a read INBOX message", async () => {
+    const msg = setupInboxNewMailAndArchiveResync();
+    msg.is_read = true;
+
+    await imapDeltaSync("acc-1");
+
+    expect(vi.mocked(shouldNotifyForNewMessage)).not.toHaveBeenCalled();
+    expect(vi.mocked(queueNewEmailNotification)).not.toHaveBeenCalled();
   });
 
   it("returns empty result and skips sync-state update when nothing new", async () => {

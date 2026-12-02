@@ -169,6 +169,84 @@ export function shouldNotifyForMessage(
   return allowedCategories.has(category);
 }
 
+export interface NewMessageNotificationInput {
+  accountId: string;
+  threadId: string;
+  fromAddress?: string;
+  fromName?: string;
+  subject?: string;
+  snippet?: string;
+  threadCategory?: string | null;
+  threadPriority?: string | null;
+  smartEnabled: boolean;
+  allowedCategories: Set<string>;
+  vipSenders: Set<string>;
+  /** When false (or Jet unavailable), the pure rules decide. */
+  useJet: boolean;
+}
+
+/**
+ * Decide whether a freshly synced inbox message should notify.
+ *
+ * Policy (in order):
+ *  1. Notifications disabled globally → never.
+ *  2. VIP sender → always (beats priority/category, matching the UI promise).
+ *  3. Smart notifications off → always.
+ *  4. Category outside the allowed set → never (hard gate).
+ *  5. Inside the allowed set → Jet decides notify/silent.
+ *  6. Jet unavailable or low confidence → the pure legacy rules decide.
+ *
+ * Jet is asked for the category and the notify decision in one call, so a
+ * just-synced thread without a stored category is still classified correctly.
+ */
+export async function shouldNotifyForNewMessage(
+  input: NewMessageNotificationInput,
+): Promise<boolean> {
+  if (!notificationsEnabled) return false;
+
+  if (input.fromAddress && input.vipSenders.has(normalizeEmail(input.fromAddress))) {
+    return true;
+  }
+
+  if (!input.smartEnabled) return true;
+
+  let category: string | null = input.threadCategory ?? null;
+  let jetNotify: "notify" | "silent" | null = null;
+
+  if (input.useJet) {
+    try {
+      const { decideNotification } = await import("../ai/aiService");
+      const decision = await decideNotification({
+        id: input.threadId,
+        subject: input.subject ?? "",
+        snippet: input.snippet ?? "",
+        fromAddress: input.fromAddress ?? "",
+      });
+      if (decision) {
+        category = decision.category;
+        jetNotify = decision.notify;
+      }
+    } catch {
+      // Jet is best-effort; fall back to the pure rules below.
+    }
+  }
+
+  // Hard category gate — uses Jet's prediction when it was confident enough,
+  // otherwise the category already stored for the thread.
+  if (!input.allowedCategories.has(category ?? "Primary")) return false;
+
+  if (jetNotify) return jetNotify === "notify";
+
+  return shouldNotifyForMessage(
+    true,
+    input.allowedCategories,
+    input.vipSenders,
+    category,
+    input.fromAddress,
+    input.threadPriority,
+  );
+}
+
 /**
  * Show a notification for a follow-up reminder that fired.
  */

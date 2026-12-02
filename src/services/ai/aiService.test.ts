@@ -31,6 +31,7 @@ vi.mock("@/services/db/settings", () => ({
 import {
   categorizeThreads,
   classifyThreadsBySmartLabels,
+  decideNotification,
   prioritizeThreads,
   generateDailyDigest,
 } from "./aiService";
@@ -352,5 +353,56 @@ describe("Jet decision path", () => {
     expect((questions["label-jobs"] as { instructions: string }).instructions).toBe(
       "This email matches the label: Job applications.",
     );
+  });
+
+  it("asks for category and notify in a single decision", async () => {
+    mockDecide.mockResolvedValue({
+      answers: {
+        category: { type: "choice", choice: "Primary", confidence: 0.9, probabilities: {} },
+        notify: { type: "choice", choice: "notify", confidence: 0.8, probabilities: {} },
+      },
+      latencyMs: 90,
+    });
+
+    const result = await decideNotification(threads[1]!);
+
+    expect(result).toEqual({ category: "Primary", notify: "notify", confidence: 0.8 });
+    expect(mockDecide).toHaveBeenCalledTimes(1);
+    const questions = mockDecide.mock.calls[0]![1] as Record<string, DecisionQuestion>;
+    expect(questions.category).toMatchObject({ type: "choice" });
+    expect(questions.notify).toMatchObject({ type: "choice" });
+  });
+
+  it("returns a silent decision when Jet says the email can wait", async () => {
+    mockDecide.mockResolvedValue({
+      answers: {
+        category: { type: "choice", choice: "Updates", confidence: 0.9, probabilities: {} },
+        notify: { type: "choice", choice: "silent", confidence: 0.85, probabilities: {} },
+      },
+      latencyMs: 70,
+    });
+
+    const result = await decideNotification(threads[0]!);
+
+    expect(result).toEqual({ category: "Updates", notify: "silent", confidence: 0.85 });
+  });
+
+  it("returns null when the notify answer is below its threshold", async () => {
+    mockDecide.mockResolvedValue({
+      answers: {
+        category: { type: "choice", choice: "Primary", confidence: 0.9, probabilities: {} },
+        notify: { type: "choice", choice: "notify", confidence: 0.2, probabilities: {} },
+      },
+      latencyMs: 60,
+    });
+
+    expect(await decideNotification(threads[0]!)).toBeNull();
+  });
+
+  it("returns null without calling Jet when the decision provider is unavailable", async () => {
+    vi.mocked(isDecisionAvailable).mockResolvedValue(false);
+
+    expect(await decideNotification(threads[0]!)).toBeNull();
+    expect(mockDecide).not.toHaveBeenCalled();
   });
 });

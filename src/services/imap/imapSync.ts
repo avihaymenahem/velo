@@ -45,6 +45,7 @@ import {
   recomputeThreadAggregates,
   recomputeThreadFlags,
   deleteThread,
+  getMutedThreadIds,
 } from "../db/threads";
 import { upsertAttachment } from "../db/attachments";
 import { getAccount, updateAccountSyncState } from "../db/accounts";
@@ -60,6 +61,13 @@ import {
 } from "../threading/threadBuilder";
 import { getPendingOpsForResource } from "../db/pendingOperations";
 import { getSetting, setSetting } from "../db/settings";
+import { getVipSenders } from "../db/notificationVips";
+import { getThreadCategory } from "../db/threadCategories";
+import { getThreadPriority } from "../db/threadPriorities";
+import {
+  shouldNotifyForNewMessage,
+  queueNewEmailNotification,
+} from "../notifications/notificationManager";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1360,6 +1368,7 @@ export async function imapDeltaSync(
   const allThreadable: ThreadableMessage[] = [];
   const allImapMsgs = new Map<string, ImapMessage>();
   const storedMessages: ParsedMessage[] = [];
+  const notifiableMessages: ParsedMessage[] = [];
   let totalThreadable = 0;
 
   // Stream results into the DB instead of holding everything until the end:
@@ -1670,10 +1679,19 @@ export async function imapDeltaSync(
             deltaResult.new_uids,
           );
 
+          const beforePersist = storedMessages.length;
           const { maxStoredUid } = await persistFolderMessages(
             folderMapping.labelId,
             messages,
           );
+
+          // New unread INBOX mail is a notification candidate. Other folders
+          // (Sent, Archive, user folders) never notify.
+          if (folderMapping.labelId === "INBOX") {
+            for (const stored of storedMessages.slice(beforePersist)) {
+              if (!stored.isRead) notifiableMessages.push(stored);
+            }
+          }
 
           nextLastUid = Math.max(savedState.last_uid, maxStoredUid);
           nextUidvalidity = uidvalidity ?? nextUidvalidity;
@@ -1703,6 +1721,12 @@ export async function imapDeltaSync(
   // Final flush for everything accumulated after the last per-folder flush.
   await flush();
 
+  if (notifiableMessages.length > 0) {
+    await notifyNewImapMessages(accountId, notifiableMessages).catch((err) => {
+      console.error("[imapSync] Failed to send new-mail notifications:", err);
+    });
+  }
+
   if (totalThreadable === 0) {
     return { messages: [] };
   }
@@ -1711,6 +1735,67 @@ export async function imapDeltaSync(
   await updateAccountSyncState(accountId, `imap-synced-${Date.now()}`);
 
   return { messages: storedMessages };
+}
+
+/**
+ * Decide and send desktop notifications for freshly synced unread INBOX mail.
+ * Uses the same Jet-aware policy as the Gmail delta sync.
+ */
+async function notifyNewImapMessages(
+  accountId: string,
+  messages: ParsedMessage[],
+): Promise<void> {
+  if (messages.length === 0) return;
+
+  const smartEnabled = (await getSetting("smart_notifications")) !== "false";
+  const allowedCategories = new Set(
+    ((await getSetting("notify_categories")) ?? "Primary")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const useJet = (await getSetting("smart_notify_use_jet")) !== "false";
+  const vipSenders = smartEnabled ? await getVipSenders(accountId) : new Set<string>();
+  const mutedThreadIds = await getMutedThreadIds(accountId);
+
+  const seen = new Set<string>();
+  for (const message of messages) {
+    if (seen.has(message.id)) continue;
+    seen.add(message.id);
+
+    if (!message.threadId || mutedThreadIds.has(message.threadId)) continue;
+
+    const threadPriority = await getThreadPriority(accountId, message.threadId)
+      .then((p) => p?.priority ?? null)
+      .catch(() => null);
+    const threadCategory = await getThreadCategory(accountId, message.threadId);
+
+    const shouldNotify = await shouldNotifyForNewMessage({
+      accountId,
+      threadId: message.threadId,
+      fromAddress: message.fromAddress ?? undefined,
+      fromName: message.fromName ?? undefined,
+      subject: message.subject ?? undefined,
+      snippet: message.snippet ?? undefined,
+      threadCategory,
+      threadPriority,
+      smartEnabled,
+      allowedCategories,
+      vipSenders,
+      useJet,
+    });
+
+    if (shouldNotify) {
+      const sender = message.fromName ?? message.fromAddress ?? "Unknown";
+      queueNewEmailNotification(
+        sender,
+        message.subject ?? "",
+        message.threadId,
+        accountId,
+        message.fromAddress ?? undefined,
+      );
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

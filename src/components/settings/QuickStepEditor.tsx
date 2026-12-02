@@ -14,7 +14,7 @@ import {
   type QuickStepAction,
   type QuickStepActionType,
 } from "@/services/quickSteps/types";
-import { ALL_CATEGORIES } from "@/services/db/threadCategories";
+import { useCategoryStore } from "@/stores/categoryStore";
 import { seedDefaultQuickSteps } from "@/services/quickSteps/defaults";
 import { useT, type TFunction } from "@/i18n";
 
@@ -308,7 +308,7 @@ export function QuickStepEditor() {
                           className="w-full bg-bg-tertiary text-text-primary text-xs px-2 py-1 rounded border border-border-primary"
                         >
                           <option value="">{t("Select category...")}</option>
-                          {ALL_CATEGORIES.map((cat) => (
+                          {useCategoryStore.getState().categories.map((cat) => (
                             <option key={cat} value={cat}>{t(cat)}</option>
                           ))}
                         </select>

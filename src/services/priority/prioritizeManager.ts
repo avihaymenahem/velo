@@ -14,7 +14,8 @@ import { getVipSenders } from "@/services/db/notificationVips";
 import { getSenderPriorityOverrides } from "@/services/db/senderPriorityOverrides";
 import { getSenderReplyStatsBatch } from "@/services/db/senderReplyStats";
 import { getAllContacts } from "@/services/db/contacts";
-import { prioritizeByRules } from "./priorityRules";
+import { getRuleGraph } from "@/services/db/priorityGraph";
+import { evaluateRuleGraph } from "./graphEvaluator";
 
 /** How many of the user's most frequent contacts count as "frequent". */
 const FREQUENT_CONTACT_COUNT = 20;
@@ -50,6 +51,9 @@ export async function prioritizeNewThreads(accountId: string): Promise<void> {
       threads.map((t) => t.fromAddress ?? ""),
     ).catch(() => new Map());
 
+    // The editable Action Rules graph (saved graph, else the built-in default).
+    const graph = await getRuleGraph();
+
     const ruleResults = new Map<string, { priority: ThreadPriority; reason?: string | null }>();
     const aiCandidates: { id: string; subject: string; snippet: string; fromAddress: string; repliedBefore?: boolean }[] = [];
 
@@ -62,17 +66,18 @@ export async function prioritizeNewThreads(accountId: string): Promise<void> {
         continue;
       }
       const stats = from ? replyStats.get(from) : undefined;
-      const result = prioritizeByRules({
-        category: categories.get(thread.id) ?? null,
-        fromAddress: thread.fromAddress,
+      const outcome = evaluateRuleGraph(graph, {
         subject: thread.subject ?? null,
+        fromAddress: thread.fromAddress,
+        category: categories.get(thread.id) ?? null,
         isVipSender: from ? vipSenders.has(from) : false,
         isFrequentContact: from ? frequentEmails.has(from) : false,
         hasRepliedToSender: stats ? stats.replied > 0 : undefined,
         senderEmailCount: stats?.received,
+        hasAttachment: thread.hasAttachment,
       });
-      if (result) {
-        ruleResults.set(thread.id, { priority: result.priority, reason: result.reason });
+      if (outcome.priority) {
+        ruleResults.set(thread.id, { priority: outcome.priority, reason: outcome.reason });
       } else {
         aiCandidates.push({
           id: thread.id,

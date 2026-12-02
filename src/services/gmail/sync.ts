@@ -6,7 +6,7 @@ import { upsertMessage } from "../db/messages";
 import { upsertAttachment } from "../db/attachments";
 import { updateAccountSyncState } from "../db/accounts";
 import { withTransaction } from "../db/connection";
-import { shouldNotifyForMessage, queueNewEmailNotification } from "../notifications/notificationManager";
+import { shouldNotifyForNewMessage, queueNewEmailNotification } from "../notifications/notificationManager";
 import { applyFiltersToMessages } from "../filters/filterEngine";
 import { getSetting } from "../db/settings";
 import { getMutedThreadIds } from "../db/threads";
@@ -129,13 +129,18 @@ async function processAndStoreThread(
     const existing = await getThreadCategoryWithManual(accountId, thread.id);
     // Skip if manually categorized
     if (!existing || !existing.isManual) {
-      const { categorizeByRules } = await import("@/services/categorization/ruleEngine");
-      const category = categorizeByRules({
+      const { classify } = await import("@/services/classifier");
+      const result = classify({
+        threadId: thread.id,
         labelIds: [...allLabelIds],
         fromAddress: lastMessage.fromAddress,
         listUnsubscribe: lastMessage.listUnsubscribe,
       });
-      await setThreadCategory(accountId, thread.id, category, false);
+      const category = result.category;
+      await setThreadCategory(accountId, thread.id, category, false, {
+        source: result.source,
+        matchedRuleId: result.ruleId ?? null,
+      });
 
       // Auto-archive if category matches
       if (client && autoArchiveCategories && autoArchiveCategories.has(category) && category !== "Primary") {
@@ -364,9 +369,11 @@ export async function deltaSync(
       ((await getSetting("notify_categories")) ?? "Primary").split(",").map((s) => s.trim()).filter(Boolean),
     );
     const vipSenders = smartNotifications ? await getVipSenders(accountId) : new Set<string>();
+    const smartNotifyUseJet = (await getSetting("smart_notify_use_jet")) !== "false";
 
     // Re-fetch affected threads in parallel (max 5 concurrent)
     const threadIds = [...affectedThreadIds];
+    const notificationTasks: Promise<void>[] = [];
     let deltaProgress = 0;
     await parallelLimit(
       threadIds.map((threadId) => async () => {
@@ -402,21 +409,47 @@ export async function deltaSync(
           }
 
           // Send desktop notifications for new unread inbox messages (smart-filtered)
-          // Skip notifications for muted threads
+          // Skip notifications for muted threads. Decided asynchronously so a
+          // local Jet call never blocks storing the rest of the sync.
           for (const parsed of parsedMessages) {
             if (newInboxMessageIds.has(parsed.id) && !mutedThreadIds.has(threadId)) {
               const fromAddr = parsed.fromAddress ?? undefined;
-              const threadPriority = await getThreadPriority(accountId, threadId).then((p) => p?.priority ?? null).catch(() => null);
-              if (shouldNotifyForMessage(smartNotifications, notifyCategories, vipSenders, await getThreadCategory(accountId, threadId), fromAddr, threadPriority)) {
-                const sender = parsed.fromName ?? parsed.fromAddress ?? "Unknown";
-                queueNewEmailNotification(
-                  sender,
-                  parsed.subject ?? "",
-                  parsed.threadId,
-                  accountId,
-                  fromAddr,
-                );
-              }
+              notificationTasks.push(
+                (async () => {
+                  try {
+                    const threadPriority = await getThreadPriority(accountId, threadId)
+                      .then((p) => p?.priority ?? null)
+                      .catch(() => null);
+                    const threadCategory = await getThreadCategory(accountId, threadId);
+                    const shouldNotify = await shouldNotifyForNewMessage({
+                      accountId,
+                      threadId,
+                      fromAddress: fromAddr,
+                      fromName: parsed.fromName ?? undefined,
+                      subject: parsed.subject ?? undefined,
+                      snippet: parsed.snippet,
+                      threadCategory,
+                      threadPriority,
+                      smartEnabled: smartNotifications,
+                      allowedCategories: notifyCategories,
+                      vipSenders,
+                      useJet: smartNotifyUseJet,
+                    });
+                    if (shouldNotify) {
+                      const sender = parsed.fromName ?? parsed.fromAddress ?? "Unknown";
+                      queueNewEmailNotification(
+                        sender,
+                        parsed.subject ?? "",
+                        parsed.threadId,
+                        accountId,
+                        fromAddr,
+                      );
+                    }
+                  } catch (err) {
+                    console.error(`Failed to decide notification for thread ${threadId}:`, err);
+                  }
+                })(),
+              );
             }
           }
 
@@ -441,6 +474,7 @@ export async function deltaSync(
       10,
     );
 
+    await Promise.allSettled(notificationTasks);
     await updateAccountSyncState(accountId, latestHistoryId);
   } catch (err) {
     // historyId might be too old — need full re-sync

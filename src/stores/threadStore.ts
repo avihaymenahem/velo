@@ -35,6 +35,7 @@ interface ThreadState {
   searchScope: "all" | "accounts";
   searchSort: "relevance" | "date";
   setThreads: (threads: Thread[]) => void;
+  cacheThread: (thread: Thread) => void;
   selectThread: (id: string | null) => void;
   toggleThreadSelection: (id: string) => void;
   selectThreadRange: (id: string) => void;
@@ -71,6 +72,16 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   searchSort: "relevance",
 
   setThreads: (threads) => set({ threads, threadMap: new Map(threads.map((t) => [t.id, t])) }),
+  // Add or replace a single thread in the lookup map without altering the
+  // rendered list (`threads`). Lets the reading pane show a thread that is not
+  // part of the currently loaded view (search results, deep links, recategorized
+  // threads dropped by a background sync reload) while keeping the list intact.
+  cacheThread: (thread) =>
+    set((state) => {
+      const threadMap = new Map(state.threadMap);
+      threadMap.set(thread.id, thread);
+      return { threadMap };
+    }),
   selectThread: (selectedThreadId) => set({ selectedThreadId, selectedThreadIds: new Set() }),
   toggleThreadSelection: (id) =>
     set((state) => {

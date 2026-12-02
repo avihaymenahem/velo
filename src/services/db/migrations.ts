@@ -892,6 +892,95 @@ export const MIGRATIONS = [
       ALTER TABLE calendar_events ADD COLUMN reminder_minutes INTEGER;
     `,
   },
+  {
+    version: 31,
+    description: "Jet notification decision threshold and toggle",
+    sql: `
+      -- Minimum Jet confidence for the notify/silent decision. Lower values
+      -- trust the local model more; higher values fall back to the rule-based
+      -- notification policy more often.
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('jet_notify_confidence', '0.5');
+
+      -- When Jet is the active decision provider, let it fine-filter
+      -- notifications inside the allowed categories.
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('smart_notify_use_jet', 'true');
+    `,
+  },
+  {
+    version: 32,
+    description: "First-class categories and global ordered classification rules",
+    sql: `
+      -- Categories become first-class, editable records instead of a fixed
+      -- list baked into the UI. Rules reference a category by name.
+      CREATE TABLE IF NOT EXISTS categories (
+        name TEXT PRIMARY KEY,
+        icon TEXT,
+        color TEXT,
+        position INTEGER NOT NULL DEFAULT 0,
+        archive INTEGER NOT NULL DEFAULT 0,
+        notify INTEGER NOT NULL DEFAULT 1,
+        description TEXT,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+
+      -- One global, ordered list of classification rules. Conditions are a
+      -- JSON array of { field, operator, value }; first matching rule wins.
+      CREATE TABLE IF NOT EXISTS category_rules (
+        id TEXT PRIMARY KEY,
+        position INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        match_all INTEGER NOT NULL DEFAULT 1,
+        conditions TEXT NOT NULL DEFAULT '[]',
+        category TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_category_rules_position ON category_rules(position);
+
+      -- Provenance so the UI can explain why a thread landed where it did.
+      ALTER TABLE thread_categories ADD COLUMN source TEXT;
+      ALTER TABLE thread_categories ADD COLUMN matched_rule_id TEXT;
+      ALTER TABLE thread_categories ADD COLUMN confidence REAL;
+
+      -- AI classification controls (default on, local model preferred).
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_auto_categorize', 'true');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_classify_level', 'balanced');
+    `,
+  },
+  {
+    version: 33,
+    description: "Unified rule engine: one rules table for all automation",
+    sql: `
+      -- A single ordered list of rules that unifies category classification,
+      -- mail filters and smart labels. Conditions reuse the category rule
+      -- shape; actions describe what to do when the rule matches.
+      CREATE TABLE IF NOT EXISTS rules (
+        id TEXT PRIMARY KEY,
+        account_id TEXT,
+        name TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        match_all INTEGER NOT NULL DEFAULT 1,
+        conditions TEXT NOT NULL DEFAULT '[]',
+        actions TEXT NOT NULL DEFAULT '[]',
+        origin TEXT NOT NULL DEFAULT 'category',
+        created_by TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_rules_position ON rules(position);
+      CREATE INDEX IF NOT EXISTS idx_rules_account ON rules(account_id);
+
+      -- Carry over any category rules that already exist (upgrade path). Fresh
+      -- installs are seeded from category_rules by the app at startup instead.
+      INSERT OR IGNORE INTO rules (id, account_id, name, position, enabled, match_all, conditions, actions, origin, created_by, created_at)
+      SELECT id, NULL, category, position, enabled, match_all, conditions,
+        '[{"type":"setCategory","category":"' || replace(category, '"', '\\"') || '"}]',
+        'category', created_by, created_at
+      FROM category_rules;
+    `,
+  },
 ];
 
 /**

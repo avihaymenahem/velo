@@ -16,11 +16,9 @@ const TasksPage = lazy(() => import("@/components/tasks/TasksPage").then((m) => 
 const AttachmentLibrary = lazy(() => import("@/components/attachments/AttachmentLibrary").then((m) => ({ default: m.AttachmentLibrary })));
 
 // ---------- Search param validation ----------
-const VALID_CATEGORIES = ["Primary", "Updates", "Promotions", "Social", "Newsletters"] as const;
-
 type MailSearch = {
   q?: string;
-  category?: (typeof VALID_CATEGORIES)[number];
+  category?: string;
 };
 
 function validateMailSearch(search: Record<string, unknown>): MailSearch {
@@ -29,8 +27,8 @@ function validateMailSearch(search: Record<string, unknown>): MailSearch {
     result.q = search["q"];
   }
   const cat = search["category"];
-  if (typeof cat === "string" && (VALID_CATEGORIES as readonly string[]).includes(cat)) {
-    result.category = cat as MailSearch["category"];
+  if (typeof cat === "string" && cat.trim()) {
+    result.category = cat.trim();
   }
   return result;
 }

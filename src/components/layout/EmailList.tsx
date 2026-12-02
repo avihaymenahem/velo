@@ -11,7 +11,7 @@ import { useUIStore, type EmailSort } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
 import { getThreadsForAccount, getThreadsForCategory, getNeedsActionThreads, getThreadLabelIds, deleteThread as deleteThreadFromDb } from "@/services/db/threads";
-import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
+import { getCategoryDetailsForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
 import { isThreadPriority, setThreadPriority } from "@/services/db/threadPriorities";
 import { setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
 import { getActiveFollowUpThreadIds } from "@/services/db/followUpReminders";
@@ -104,6 +104,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   const [loadingMore, setLoadingMore] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [categoryMap, setCategoryMap] = useState<Map<string, string>>(() => new Map());
+  const [categoryDetailMap, setCategoryDetailMap] = useState<
+    Map<string, { category: string; source: string | null; matchedRuleId: string | null }>
+  >(() => new Map());
   const [categoryUnreadCounts, setCategoryUnreadCounts] = useState<Map<string, number>>(() => new Map());
   const [followUpThreadIds, setFollowUpThreadIds] = useState<Set<string>>(() => new Set());
   const [bundleRules, setBundleRules] = useState<DbBundleRule[]>([]);
@@ -484,8 +487,13 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         // Categories (only for inbox "All" tab with threads)
         if (isInbox && isAllCategory && threadIds.length > 0) {
           promises.push(
-            getCategoriesForThreads(activeAccountId, threadIds).then((result) => {
-              if (!cancelled) setCategoryMap(result);
+            getCategoryDetailsForThreads(activeAccountId, threadIds).then((result) => {
+              if (!cancelled) {
+                const catMap = new Map<string, string>();
+                result.forEach((value, key) => catMap.set(key, value.category));
+                setCategoryMap(catMap);
+                setCategoryDetailMap(result);
+              }
             }),
           );
         } else {
@@ -837,6 +845,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                     onClick={handleThreadClick}
                     onContextMenu={handleThreadContextMenu}
                     category={categoryMap.get(thread.id)}
+                    categorySource={categoryDetailMap.get(thread.id)?.source ?? null}
                     showCategoryBadge={!searchActive && activeLabel === "inbox" && activeCategory === "All"}
                     hasFollowUp={followUpThreadIds.has(thread.id)}
                     showPriorityReason={activeLabel === "needs-action"}

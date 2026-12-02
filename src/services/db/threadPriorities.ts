@@ -117,10 +117,30 @@ export async function clearThreadPriority(accountId: string, threadId: string): 
 export async function getUnprioritizedInboxThreads(
   accountId: string,
   limit = 30,
-): Promise<{ id: string; subject: string | null; snippet: string | null; fromAddress: string | null }[]> {
+): Promise<
+  {
+    id: string;
+    subject: string | null;
+    snippet: string | null;
+    fromAddress: string | null;
+    hasAttachment: boolean;
+  }[]
+> {
   const db = await getDb();
-  return db.select(
-    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress
+  const rows = await db.select<
+    {
+      id: string;
+      subject: string | null;
+      snippet: string | null;
+      fromAddress: string | null;
+      hasAttachment: number;
+    }[]
+  >(
+    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress,
+       EXISTS(
+         SELECT 1 FROM attachments a
+         WHERE a.account_id = t.account_id AND a.message_id = m.id AND a.is_inline = 0
+       ) as hasAttachment
      FROM threads t
      INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
@@ -131,10 +151,127 @@ export async function getUnprioritizedInboxThreads(
      LIMIT $2`,
     [accountId, limit],
   );
+  return rows.map((r) => ({ ...r, hasAttachment: r.hasAttachment !== 0 }));
 }
 
-/** Unread INBOX count of urgent+action threads, for the "Needs action" sidebar badge. */
-export async function getNeedsActionUnreadCount(accountId: string): Promise<number> {
+export interface RecentInboxThreadForRuleTest {
+  id: string;
+  subject: string | null;
+  snippet: string | null;
+  fromAddress: string | null;
+  isRead: boolean;
+  hasAttachment: boolean;
+  currentPriority: ThreadPriority | null;
+  currentReason: string | null;
+  isManual: boolean;
+}
+
+/**
+ * Recent INBOX threads (any priority) with the context the rule graph needs.
+ * Used by the editor's test run and "apply to inbox".
+ */
+export async function getRecentInboxThreadsForRuleTest(
+  accountId: string,
+  limit = 120,
+): Promise<RecentInboxThreadForRuleTest[]> {
+  const db = await getDb();
+  const rows = await db.select<
+    {
+      id: string;
+      subject: string | null;
+      snippet: string | null;
+      fromAddress: string | null;
+      isRead: number;
+      hasAttachment: number;
+      currentPriority: string | null;
+      currentReason: string | null;
+      isManual: number | null;
+    }[]
+  >(
+    `SELECT t.id, t.subject, t.snippet, t.is_read as isRead,
+       m.from_address as fromAddress,
+       EXISTS(
+         SELECT 1 FROM attachments a
+         WHERE a.account_id = t.account_id AND a.message_id = m.id AND a.is_inline = 0
+       ) as hasAttachment,
+       tp.priority as currentPriority,
+       tp.reason as currentReason,
+       tp.is_manual as isManual
+     FROM threads t
+     INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+     LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+     LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
+     WHERE t.account_id = $1 AND tl.label_id = 'INBOX'
+     ORDER BY t.last_message_at DESC
+     LIMIT $2`,
+    [accountId, limit],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    subject: r.subject,
+    snippet: r.snippet,
+    fromAddress: r.fromAddress,
+    isRead: r.isRead === 1,
+    hasAttachment: r.hasAttachment !== 0,
+    currentPriority: isThreadPriority(r.currentPriority) ? r.currentPriority : null,
+    currentReason: r.currentReason,
+    isManual: r.isManual === 1,
+  }));
+}
+
+/** Load one thread's rule-evaluation context (any folder), for "view decision path". */
+export async function getThreadRuleContext(
+  accountId: string,
+  threadId: string,
+): Promise<RecentInboxThreadForRuleTest | null> {
+  const db = await getDb();
+  const rows = await db.select<
+    {
+      id: string;
+      subject: string | null;
+      snippet: string | null;
+      fromAddress: string | null;
+      isRead: number;
+      hasAttachment: number;
+      currentPriority: string | null;
+      currentReason: string | null;
+      isManual: number | null;
+    }[]
+  >(
+    `SELECT t.id, t.subject, t.snippet, t.is_read as isRead,
+       m.from_address as fromAddress,
+       EXISTS(
+         SELECT 1 FROM attachments a
+         WHERE a.account_id = t.account_id AND a.message_id = m.id AND a.is_inline = 0
+       ) as hasAttachment,
+       tp.priority as currentPriority,
+       tp.reason as currentReason,
+       tp.is_manual as isManual
+     FROM threads t
+     LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
+       AND m.date = (SELECT MAX(m2.date) FROM messages m2 WHERE m2.account_id = t.account_id AND m2.thread_id = t.id)
+     LEFT JOIN thread_priorities tp ON tp.account_id = t.account_id AND tp.thread_id = t.id
+     WHERE t.account_id = $1 AND t.id = $2
+     LIMIT 1`,
+    [accountId, threadId],
+  );
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    id: r.id,
+    subject: r.subject,
+    snippet: r.snippet,
+    fromAddress: r.fromAddress,
+    isRead: r.isRead === 1,
+    hasAttachment: r.hasAttachment !== 0,
+    currentPriority: isThreadPriority(r.currentPriority) ? r.currentPriority : null,
+    currentReason: r.currentReason,
+    isManual: r.isManual === 1,
+  };
+}
+
+/** Unread INBOX count of urgent+action threads, for the "Needs action" sidebar badge. */export async function getNeedsActionUnreadCount(accountId: string): Promise<number> {
   const db = await getDb();
   const rows = await db.select<{ count: number }[]>(
     `SELECT COUNT(*) as count

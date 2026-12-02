@@ -16,6 +16,7 @@ import { getEnabledQuickStepsForAccount, type DbQuickStep } from "@/services/db/
 import { executeQuickStep } from "@/services/quickSteps/executor";
 import type { QuickStep, QuickStepAction } from "@/services/quickSteps/types";
 import { SnoozeDialog } from "../email/SnoozeDialog";
+import { RulePathDialog } from "../email/RulePathDialog";
 import {
   Reply,
   ReplyAll,
@@ -40,11 +41,14 @@ import {
   Code,
   RefreshCw,
   Flag,
+  GitBranch,
 } from "lucide-react";
 import { triggerSync } from "@/services/gmail/syncManager";
 import { syncFolderOnDemand } from "@/services/imap/lazySync";
 import { useUIStore } from "@/stores/uiStore";
-import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
+import { useCategoryStore } from "@/stores/categoryStore";
+import { showToast } from "@/stores/toastStore";
+import { setThreadCategory } from "@/services/db/threadCategories";
 import { setThreadPriority, clearThreadPriority, ALL_PRIORITIES, PRIORITY_LABELS } from "@/services/db/threadPriorities";
 import { setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
 import { useT, type TFunction } from "@/i18n";
@@ -68,8 +72,18 @@ export function ContextMenuPortal() {
   const data = useContextMenuStore((s) => s.data);
   const closeMenu = useContextMenuStore((s) => s.closeMenu);
   const [snoozeTarget, setSnoozeTarget] = useState<{ threadIds: string[]; accountId: string } | null>(null);
+  const [pathTarget, setPathTarget] = useState<{ accountId: string; threadId: string } | null>(null);
 
   if (!menuType) {
+    if (pathTarget) {
+      return (
+        <RulePathDialog
+          accountId={pathTarget.accountId}
+          threadId={pathTarget.threadId}
+          onClose={() => setPathTarget(null)}
+        />
+      );
+    }
     if (snoozeTarget) {
       return (
         <SnoozeDialog
@@ -101,6 +115,7 @@ export function ContextMenuPortal() {
           data={data}
           onClose={closeMenu}
           onSnooze={setSnoozeTarget}
+          onExplain={setPathTarget}
         />
       )}
       {menuType === "message" && (
@@ -116,6 +131,13 @@ export function ContextMenuPortal() {
             setSnoozeTarget(null);
           }}
           onClose={() => setSnoozeTarget(null)}
+        />
+      )}
+      {pathTarget && (
+        <RulePathDialog
+          accountId={pathTarget.accountId}
+          threadId={pathTarget.threadId}
+          onClose={() => setPathTarget(null)}
         />
       )}
     </>
@@ -223,11 +245,13 @@ function ThreadMenu({
   data,
   onClose,
   onSnooze,
+  onExplain,
 }: {
   position: { x: number; y: number };
   data: Record<string, unknown>;
   onClose: () => void;
   onSnooze: (target: { threadIds: string[]; accountId: string }) => void;
+  onExplain: (target: { accountId: string; threadId: string }) => void;
 }) {
   const threadId = data["threadId"] as string;
   const threads = useThreadStore((s) => s.threads);
@@ -564,14 +588,24 @@ function ThreadMenu({
       id: "move-to-category",
       label: t("Move to Category"),
       icon: Layers,
-      children: ALL_CATEGORIES.map((cat) => ({
+      children: useCategoryStore.getState().categories.map((cat) => ({
         id: `cat-${cat}`,
         label: t(cat),
         action: async () => {
           for (const id of targetIds) {
-            await setThreadCategory(activeAccountId, id, cat, true);
+            await setThreadCategory(activeAccountId, id, cat, true, { source: "manual" });
           }
           window.dispatchEvent(new Event("velo-sync-done"));
+          if (!isMulti && thread?.fromAddress) {
+            const fromAddress = thread.fromAddress;
+            showToast(`${t("Moved to")} ${t(cat)}`, {
+              tone: "success",
+              actionLabel: t("以后此发件人都归入此分类"),
+              onAction: () => {
+                void useCategoryStore.getState().learnSenderRule(fromAddress, cat);
+              },
+            });
+          }
         },
       })),
     },
@@ -603,6 +637,16 @@ function ThreadMenu({
         },
       }]),
     },
+    ...(!isMulti
+      ? [
+          {
+            id: "explain-priority",
+            label: t("View decision path"),
+            icon: GitBranch,
+            action: () => onExplain({ accountId: activeAccountId, threadId: thread.id }),
+          },
+        ]
+      : []),
     // Sender-level memory: applies to this thread now and to future mail from
     // this sender. Single-thread only — with a multi-select the sender is
     // ambiguous (bulk "remember" lives in the needs-action list bar).

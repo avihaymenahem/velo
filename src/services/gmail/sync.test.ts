@@ -31,8 +31,8 @@ vi.mock("../db/threadCategories", () => ({
 vi.mock("../db/notificationVips", () => ({
   getVipSenders: vi.fn().mockResolvedValue(new Set()),
 }));
-vi.mock("@/services/categorization/ruleEngine", () => ({
-  categorizeByRules: vi.fn().mockReturnValue("Primary"),
+vi.mock("@/services/classifier", () => ({
+  classify: vi.fn().mockReturnValue({ threadId: "t", category: "Primary", source: "rules" }),
 }));
 vi.mock("../filters/filterEngine", () => ({
   applyFiltersToMessages: vi.fn(),
@@ -51,9 +51,11 @@ vi.mock("@/services/db/pendingOperations", () => ({
 
 const mockNotify = vi.fn();
 const mockShouldNotify = vi.fn().mockReturnValue(true);
+const mockShouldNotifyNew = vi.fn().mockResolvedValue(true);
 vi.mock("../notifications/notificationManager", () => ({
   queueNewEmailNotification: (...args: unknown[]) => mockNotify(...args),
   shouldNotifyForMessage: (...args: unknown[]) => mockShouldNotify(...args),
+  shouldNotifyForNewMessage: (...args: unknown[]) => mockShouldNotifyNew(...args),
 }));
 
 // Mock parseGmailMessage
@@ -114,6 +116,8 @@ describe("deltaSync notifications", () => {
     mockNotify.mockClear();
     mockShouldNotify.mockClear();
     mockShouldNotify.mockReturnValue(true);
+    mockShouldNotifyNew.mockClear();
+    mockShouldNotifyNew.mockResolvedValue(true);
   });
 
   it("sends notification for new unread inbox message", async () => {
@@ -182,6 +186,35 @@ describe("deltaSync notifications", () => {
 
     await deltaSync(client, "account-1", "99");
 
+    expect(mockNotify).not.toHaveBeenCalled();
+  });
+
+  it("respects the notification resolver when it declines", async () => {
+    mockShouldNotifyNew.mockResolvedValue(false);
+    const client = createMockClient([
+      {
+        id: "100",
+        messagesAdded: [
+          {
+            message: {
+              id: "msg-thread-4",
+              threadId: "thread-4",
+              labelIds: ["INBOX", "UNREAD"],
+            },
+          },
+        ],
+      },
+    ]);
+
+    await deltaSync(client, "account-1", "99");
+
+    expect(mockShouldNotifyNew).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: "account-1",
+        threadId: "thread-4",
+        fromAddress: "sender@example.com",
+      }),
+    );
     expect(mockNotify).not.toHaveBeenCalled();
   });
 });

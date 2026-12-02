@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useCallback, useRef, useState } from "react";
 import { Inbox, Bell, Tag, Users, Newspaper, Sparkles, type LucideIcon } from "lucide-react";
-import { ALL_CATEGORIES } from "@/services/db/threadCategories";
+import { useCategoryStore } from "@/stores/categoryStore";
 import { useT } from "@/i18n";
 
 export interface CategoryTabsProps {
@@ -21,6 +21,7 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
 
 export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts, aiGenerated }: CategoryTabsProps) {
   const t = useT();
+  const categories = useCategoryStore((s) => s.categories);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [indicatorStyle, setIndicatorStyle] = useState<{ left: number; width: number } | null>(null);
@@ -69,8 +70,8 @@ export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts, a
         ref={scrollRef}
         className="flex px-2 overflow-x-auto hide-scrollbar relative"
       >
-        {ALL_CATEGORIES.map((cat) => {
-          const Icon = CATEGORY_ICONS[cat];
+        {categories.map((cat) => {
+          const Icon = CATEGORY_ICONS[cat] ?? Tag;
           const count = unreadCounts?.[cat] ?? 0;
           return (
             <button

@@ -229,6 +229,16 @@ export default function App() {
           useI18nStore.getState().setLanguage(savedLanguage);
         }
 
+        // Load categories + classification rules (seeds on first run, before sync starts)
+        try {
+          const { useCategoryStore } = await import("./stores/categoryStore");
+          await useCategoryStore.getState().load();
+          const { ensureUnifiedRulesSeed } = await import("./services/rules/seed");
+          await ensureUnifiedRulesSeed();
+        } catch (err) {
+          console.error("Category load failed:", err);
+        }
+
         // Restore persisted theme
         const savedTheme = await getSetting("theme");
         if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") {

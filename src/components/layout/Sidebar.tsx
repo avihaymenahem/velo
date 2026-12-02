@@ -9,6 +9,7 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useLabelStore, type Label } from "@/stores/labelStore";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
+import { useCategoryStore } from "@/stores/categoryStore";
 import { useActiveLabel, useActiveCategory } from "@/hooks/useRouteNavigation";
 import { navigateToLabel } from "@/router/navigate";
 import {
@@ -70,13 +71,13 @@ export const ALL_NAV_ITEMS: { id: string; label: string; icon: LucideIcon }[] = 
   { id: "labels", label: "Labels", icon: Tag },
 ];
 
-const CATEGORY_ITEMS: { id: string; label: string; icon: LucideIcon }[] = [
-  { id: "Primary", label: "Primary", icon: Inbox },
-  { id: "Updates", label: "Updates", icon: Bell },
-  { id: "Promotions", label: "Promotions", icon: Tag },
-  { id: "Social", label: "Social", icon: Users },
-  { id: "Newsletters", label: "Newsletters", icon: Newspaper },
-];
+const CATEGORY_ICONS: Record<string, LucideIcon> = {
+  Primary: Inbox,
+  Updates: Bell,
+  Promotions: Tag,
+  Social: Users,
+  Newsletters: Newspaper,
+};
 
 function DroppableNavItem({
   id,
@@ -230,6 +231,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
     (s) => s.accounts.find((a) => a.id === s.activeAccountId)?.provider === "imap",
   );
   const labels = useLabelStore((s) => s.labels);
+  const categories = useCategoryStore((s) => s.categories);
   const loadLabels = useLabelStore((s) => s.loadLabels);
   const deleteLabel = useLabelStore((s) => s.deleteLabel);
   const smartFolders = useSmartFolderStore((s) => s.folders);
@@ -480,14 +482,14 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
               {/* Category sub-items when split mode is active */}
               {isInbox && inboxViewMode === "split" && !collapsed && (
                 <div>
-                  {CATEGORY_ITEMS.map((cat) => {
-                    const CatIcon = cat.icon;
-                    const isCatActive = activeLabel === "inbox" && activeCategory === cat.id;
+                  {categories.map((cat) => {
+                    const CatIcon = CATEGORY_ICONS[cat] ?? Tag;
+                    const isCatActive = activeLabel === "inbox" && activeCategory === cat;
                     return (
                       <button
-                        key={cat.id}
+                        key={cat}
                         onClick={() => {
-                          navigateToLabel("inbox", { category: cat.id });
+                          navigateToLabel("inbox", { category: cat });
                         }}
                         className={`flex items-center gap-2 w-full py-1.5 pl-7 pr-3 text-left text-[0.8125rem] transition-colors ${
                           isCatActive
@@ -496,7 +498,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
                         }`}
                       >
                         <CatIcon size={14} className="shrink-0" />
-                        <span className="flex-1 truncate">{t(cat.label)}</span>
+                        <span className="flex-1 truncate">{t(cat)}</span>
                       </button>
                     );
                   })}

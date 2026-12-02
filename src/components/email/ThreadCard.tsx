@@ -53,12 +53,13 @@ interface ThreadCardProps {
   onContextMenu?: (e: React.MouseEvent, threadId: string) => void;
   category?: string;
   showCategoryBadge?: boolean;
+  categorySource?: string | null;
   hasFollowUp?: boolean;
   showPriorityReason?: boolean;
   highlightTerms?: string[];
 }
 
-export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp, showPriorityReason, highlightTerms }: ThreadCardProps) {
+export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, categorySource, hasFollowUp, showPriorityReason, highlightTerms }: ThreadCardProps) {
   const t = useT();
   const isMultiSelected = useThreadStore((s) => s.selectedThreadIds.has(thread.id));
   const hasMultiSelect = useThreadStore((s) => s.selectedThreadIds.size > 0);
@@ -204,7 +205,10 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
               </span>
             )}
             {showCategoryBadge && category && category !== "Primary" && CATEGORY_COLORS[category] && (
-              <span className={`shrink-0 text-[0.625rem] px-1.5 rounded-full leading-normal ${CATEGORY_COLORS[category]}`}>
+              <span
+                className={`shrink-0 text-[0.625rem] px-1.5 rounded-full leading-normal ${CATEGORY_COLORS[category]}`}
+                title={categorySource === "manual" ? t("手动归类") : categorySource === "llm" ? t("AI 智能归类") : categorySource === "rules" ? t("规则归类") : undefined}
+              >
                 {t(category)}
               </span>
             )}
