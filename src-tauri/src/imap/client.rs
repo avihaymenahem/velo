@@ -378,7 +378,10 @@ pub async fn fetch_new_uids(
         .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
         .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
 
-    let query = format!("{}:*", last_uid + 1);
+    // Explicit `UID` search key — some servers (e.g. NetEase enterprise IMAP)
+    // misread a bare sequence-set in `UID SEARCH n:*` as message sequence
+    // numbers instead of UIDs and return nothing (RFC 3501 §6.4.4/§6.4.8).
+    let query = format!("UID {}:*", last_uid + 1);
     let uids = tokio::time::timeout(IMAP_SEARCH_TIMEOUT, session.uid_search(&query))
         .await
         .map_err(|_| format!("UID SEARCH timed out after {}s — check your server settings or network connection", IMAP_SEARCH_TIMEOUT.as_secs()))?
@@ -735,8 +738,11 @@ pub async fn delta_check_folders(
             continue;
         }
 
-        // UID SEARCH for messages newer than last_uid
-        let query = format!("{}:*", req.last_uid + 1);
+        // UID SEARCH for messages newer than last_uid.
+        // Explicit `UID` search key — some servers (e.g. NetEase enterprise IMAP)
+        // misread a bare sequence-set in `UID SEARCH n:*` as message sequence
+        // numbers instead of UIDs and return nothing (RFC 3501 §6.4.4/§6.4.8).
+        let query = format!("UID {}:*", req.last_uid + 1);
         let new_uids = match tokio::time::timeout(IMAP_SEARCH_TIMEOUT, session.uid_search(&query)).await {
             Ok(Ok(uids)) => {
                 let mut result: Vec<u32> = uids.into_iter().filter(|&u| u > req.last_uid).collect();
@@ -753,6 +759,15 @@ pub async fn delta_check_folders(
             }
         };
 
+        if !new_uids.is_empty() {
+            log::info!(
+                "IMAP delta_check {}: {} new UID(s) after {}",
+                req.folder,
+                new_uids.len(),
+                req.last_uid
+            );
+        }
+
         results.push(DeltaCheckResult {
             folder: req.folder.clone(),
             uidvalidity: current_uidvalidity,
@@ -762,6 +777,15 @@ pub async fn delta_check_folders(
             highest_modseq,
         });
     }
+
+    // Always log the batch outcome so a server silently returning nothing
+    // stays visible in Velo.log instead of looking like "no new mail".
+    let total_new: usize = results.iter().map(|r| r.new_uids.len()).sum();
+    log::info!(
+        "IMAP delta check: {} folder(s) checked, {} new UID(s) total",
+        folders.len(),
+        total_new
+    );
 
     Ok(results)
 }
