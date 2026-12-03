@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { X } from "lucide-react";
 import { useLabelStore, type Label } from "@/stores/labelStore";
+import { useT } from "@/i18n";
 
 // Gmail's predefined label colors (background, text)
 export const GMAIL_LABEL_COLORS: { bg: string; fg: string }[] = [
@@ -39,6 +40,7 @@ interface LabelFormProps {
 
 export function LabelForm({ accountId, label, onDone, variant = "settings" }: LabelFormProps) {
   const { createLabel, updateLabel } = useLabelStore();
+  const t = useT();
   const [name, setName] = useState(label?.name ?? "");
   const [selectedColor, setSelectedColor] = useState<{ bg: string; fg: string } | null>(
     label?.colorBg ? { bg: label.colorBg, fg: label.colorFg ?? "#000000" } : null,
@@ -70,11 +72,11 @@ export function LabelForm({ accountId, label, onDone, variant = "settings" }: La
       }
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save label");
+      setError(err instanceof Error ? err.message : t("Failed to save label"));
     } finally {
       setIsSaving(false);
     }
-  }, [accountId, name, selectedColor, label, isSaving, updateLabel, createLabel, onDone]);
+  }, [accountId, name, selectedColor, label, isSaving, updateLabel, createLabel, onDone, t]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === "Enter" && name.trim() && !isSaving) {
@@ -109,7 +111,7 @@ export function LabelForm({ accountId, label, onDone, variant = "settings" }: La
         type="text"
         value={name}
         onChange={(e) => setName(e.target.value)}
-        placeholder="Label name"
+        placeholder={t("Label name")}
         className={
           isSidebar
             ? "w-full px-2 py-1 bg-sidebar-hover border border-sidebar-text/20 rounded text-xs text-sidebar-text outline-none focus:border-accent"
@@ -127,7 +129,7 @@ export function LabelForm({ accountId, label, onDone, variant = "settings" }: La
                 ? "border-accent ring-1 ring-accent"
                 : "border-border-primary hover:border-text-tertiary"
             }`}
-            title="No color"
+            title={t("No color")}
           >
             <X size={isSidebar ? 8 : 10} className="mx-auto text-text-tertiary" />
           </button>
@@ -155,7 +157,7 @@ export function LabelForm({ accountId, label, onDone, variant = "settings" }: La
             isSidebar ? "px-2 py-1 text-[0.625rem]" : "px-3 py-1.5 text-xs"
           } font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed`}
         >
-          {isSaving ? "Saving..." : label ? "Update" : "Save"}
+          {isSaving ? t("Saving...") : label ? t("Update") : t("Save")}
         </button>
         <button
           onClick={onDone}
@@ -163,7 +165,7 @@ export function LabelForm({ accountId, label, onDone, variant = "settings" }: La
             isSidebar ? "px-2 py-1 text-[0.625rem]" : "px-3 py-1.5 text-xs"
           } text-text-secondary hover:text-text-primary rounded-md transition-colors`}
         >
-          Cancel
+          {t("Cancel")}
         </button>
       </div>
     </div>

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { InputDialog } from "@/components/ui/InputDialog";
 import { Sparkles } from "lucide-react";
+import { useT } from "@/i18n";
 
 interface EditorToolbarProps {
   editor: Editor | null;
@@ -12,6 +13,7 @@ interface EditorToolbarProps {
 export function EditorToolbar({ editor, onToggleAiAssist, aiAssistOpen }: EditorToolbarProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
+  const t = useT();
 
   if (!editor) return null;
 
@@ -36,12 +38,12 @@ export function EditorToolbar({ editor, onToggleAiAssist, aiAssistOpen }: Editor
     <button
       type="button"
       onClick={onClick}
-      title={title ?? label}
+      title={t(title ?? label)}
       className={`px-1.5 py-1 text-xs rounded hover:bg-bg-hover transition-colors ${
         isActive ? "bg-bg-hover text-accent font-semibold" : "text-text-secondary"
       }`}
     >
-      {label}
+      {t(label)}
     </button>
   );
 
@@ -90,7 +92,7 @@ export function EditorToolbar({ editor, onToggleAiAssist, aiAssistOpen }: Editor
         <button
           type="button"
           onClick={onToggleAiAssist}
-          title="AI Assist"
+          title={t("AI Assist")}
           className={`px-1.5 py-1 text-xs rounded hover:bg-bg-hover transition-colors flex items-center gap-1 ${
             aiAssistOpen ? "bg-accent/10 text-accent font-semibold" : "text-text-secondary"
           }`}
@@ -110,9 +112,9 @@ export function EditorToolbar({ editor, onToggleAiAssist, aiAssistOpen }: Editor
             editor.chain().focus().setLink({ href: values.url }).run();
           }
         }}
-        title="Insert Link"
+        title={t("Insert Link")}
         fields={[{ key: "url", label: "URL", placeholder: "https://..." }]}
-        submitLabel="Insert"
+        submitLabel={t("Insert")}
       />
     </div>
   );

@@ -162,6 +162,28 @@ describe("syncManager", () => {
       // Both accounts synced (a1 directly, a2 via queue drain)
       expect(mockDeltaSync).toHaveBeenCalledTimes(2);
     });
+
+    it("does not re-queue the same account while it is already syncing", async () => {
+      const a1 = makeGmailAccount("a1", "100");
+      mockGetAccount.mockResolvedValue(a1);
+
+      // Make the first sync slow so a second request arrives while it runs
+      const barrier = new Promise<void>((r) => setTimeout(r, 50));
+      let calls = 0;
+      mockDeltaSync.mockImplementation(() => {
+        calls++;
+        return calls === 1 ? barrier : Promise.resolve();
+      });
+
+      const first = syncAccount("a1");
+      // Same account requested again while syncing → must be dropped, not re-run
+      const second = syncAccount("a1");
+
+      await first;
+      await second;
+
+      expect(mockDeltaSync).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("startBackgroundSync", () => {

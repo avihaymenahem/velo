@@ -1,4 +1,6 @@
+import { useI18nStore } from "@/i18n";
 import { HELP_CATEGORIES } from "@/constants/helpContent";
+import { HELP_CATEGORIES_ZH } from "@/constants/helpContent.zh-CN";
 import { navigateToHelp } from "@/router/navigate";
 
 interface HelpSidebarProps {
@@ -6,9 +8,11 @@ interface HelpSidebarProps {
 }
 
 export function HelpSidebar({ activeTopic }: HelpSidebarProps) {
+  const language = useI18nStore((s) => s.language);
+  const categories = language === "zh-CN" ? HELP_CATEGORIES_ZH : HELP_CATEGORIES;
   return (
     <nav className="w-48 border-r border-border-primary py-2 overflow-y-auto shrink-0 bg-bg-primary/30">
-      {HELP_CATEGORIES.map((category) => {
+      {categories.map((category) => {
         const Icon = category.icon;
         const isActive = activeTopic === category.id;
         return (

@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useCallback, useRef, useState } from "react";
-import { Inbox, Bell, Tag, Users, Newspaper, type LucideIcon } from "lucide-react";
-import { ALL_CATEGORIES } from "@/services/db/threadCategories";
+import { Inbox, Bell, Tag, Users, Newspaper, Sparkles, type LucideIcon } from "lucide-react";
+import { useCategoryStore } from "@/stores/categoryStore";
+import { useT } from "@/i18n";
 
 export interface CategoryTabsProps {
   activeCategory: string;
   onCategoryChange: (category: string) => void;
   unreadCounts?: Record<string, number>;
+  /** Marks categories as AI-generated (e.g. for IMAP accounts without native Gmail categories) */
+  aiGenerated?: boolean;
 }
 
 const CATEGORY_ICONS: Record<string, LucideIcon> = {
@@ -16,7 +19,9 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
   Newsletters: Newspaper,
 };
 
-export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts }: CategoryTabsProps) {
+export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts, aiGenerated }: CategoryTabsProps) {
+  const t = useT();
+  const categories = useCategoryStore((s) => s.categories);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [indicatorStyle, setIndicatorStyle] = useState<{ left: number; width: number } | null>(null);
@@ -65,8 +70,8 @@ export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts }:
         ref={scrollRef}
         className="flex px-2 overflow-x-auto hide-scrollbar relative"
       >
-        {ALL_CATEGORIES.map((cat) => {
-          const Icon = CATEGORY_ICONS[cat];
+        {categories.map((cat) => {
+          const Icon = CATEGORY_ICONS[cat] ?? Tag;
           const count = unreadCounts?.[cat] ?? 0;
           return (
             <button
@@ -83,7 +88,7 @@ export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts }:
               }`}
             >
               {Icon && <Icon size={13} />}
-              {cat}
+              {t(cat)}
               {count > 0 && (
                 <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 rounded-full leading-normal">
                   {count}
@@ -92,6 +97,16 @@ export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts }:
             </button>
           );
         })}
+        {/* AI-generated marker */}
+        {aiGenerated && (
+          <span
+            className="ml-auto mr-2 self-center flex items-center gap-1 text-[0.625rem] font-medium text-text-tertiary/60 shrink-0 whitespace-nowrap"
+            title={t("AI-sorted categories")}
+          >
+            <Sparkles size={11} />
+            AI
+          </span>
+        )}
         {/* Sliding indicator */}
         {indicatorStyle && (
           <span

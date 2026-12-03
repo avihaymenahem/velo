@@ -1,6 +1,6 @@
-import { getDb } from "./connection";
+import { getDb, withTransaction } from "./connection";
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   {
     version: 1,
     description: "Initial schema",
@@ -164,7 +164,7 @@ const MIGRATIONS = [
         ('theme', 'system'),
         ('sidebar_collapsed', 'false'),
         ('reading_pane_position', 'right'),
-        ('sync_period_days', '365'),
+        ('sync_period_days', '90'),
         ('notifications_enabled', 'true'),
         ('undo_send_delay_seconds', '5'),
         ('default_font', 'system'),
@@ -775,20 +775,282 @@ const MIGRATIONS = [
     description: "Accept self-signed certificates for IMAP/SMTP",
     sql: `ALTER TABLE accounts ADD COLUMN accept_invalid_certs INTEGER DEFAULT 0;`,
   },
+  {
+    version: 24,
+    description: "Thread priority classification (urgent/action/fyi/low)",
+    sql: `
+      -- AI/rule-based processing priority per thread
+      CREATE TABLE IF NOT EXISTS thread_priorities (
+        account_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        reason TEXT,
+        is_manual INTEGER DEFAULT 0,
+        created_at INTEGER DEFAULT (unixepoch()),
+        updated_at INTEGER DEFAULT (unixepoch()),
+        PRIMARY KEY (account_id, thread_id),
+        FOREIGN KEY (account_id, thread_id) REFERENCES threads(account_id, id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_thread_priorities_priority
+        ON thread_priorities(account_id, priority);
+
+      INSERT OR IGNORE INTO settings (key, value) VALUES
+        ('ai_auto_prioritize', 'true');
+    `,
+  },
+  {
+    version: 25,
+    description: "Track AI-processed threads so auto-categorization drains",
+    sql: `
+      -- Threads already refined by the AI categorizer. Without this marker,
+      -- the post-sync AI pass re-sends the same recent inbox threads to the
+      -- LLM on every sync tick, forever.
+      ALTER TABLE thread_categories ADD COLUMN ai_processed INTEGER NOT NULL DEFAULT 0;
+
+      CREATE INDEX IF NOT EXISTS idx_thread_categories_pending
+        ON thread_categories(account_id) WHERE ai_processed = 0 AND is_manual = 0;
+    `,
+  },
+  {
+    version: 26,
+    description: "Lower default sync period from 365 to 90 days",
+    sql: `
+      -- Existing installs that never changed the setting still hold the old
+      -- default of 365 days. Lower it to 90 so the first sync is much faster.
+      -- Users who deliberately picked another value are left untouched.
+      UPDATE settings SET value = '90'
+        WHERE key = 'sync_period_days' AND value = '365';
+    `,
+  },
+  {
+    version: 27,
+    description: "AI privacy: local audit log for outbound AI requests",
+    sql: `
+      -- One row per outbound AI request (llmGateway), success or failure.
+      -- Records what left the machine — never message content itself.
+      CREATE TABLE IF NOT EXISTS ai_audit_log (
+        id TEXT PRIMARY KEY,
+        feature TEXT NOT NULL,
+        data_level TEXT NOT NULL,
+        redaction_count INTEGER NOT NULL DEFAULT 0,
+        destination TEXT NOT NULL,
+        is_local INTEGER NOT NULL DEFAULT 0,
+        chars_sent INTEGER NOT NULL DEFAULT 0,
+        success INTEGER NOT NULL DEFAULT 1,
+        error TEXT,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_audit_log_created ON ai_audit_log(created_at);
+    `,
+  },
+  {
+    version: 28,
+    description: "Per-account profiles: shared mailbox flag, sync range, alias source",
+    sql: `
+      -- Shared mailboxes (support@, hr@) are separate accounts but are grouped
+      -- with their domain siblings in the account switcher.
+      ALTER TABLE accounts ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0;
+
+      -- Per-account sync window. NULL falls back to the global
+      -- sync_period_days setting.
+      ALTER TABLE accounts ADD COLUMN sync_period_days INTEGER;
+
+      -- Where a send-as alias came from. Gmail sync only manages rows with
+      -- source = 'gmail' (hand-added IMAP identities are never overwritten).
+      ALTER TABLE send_as_aliases ADD COLUMN source TEXT NOT NULL DEFAULT 'gmail';
+      ALTER TABLE send_as_aliases ADD COLUMN verification_error TEXT;
+
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('default_calendar_id', '');
+    `,
+  },
+  {
+    version: 29,
+    description: "Per-sender priority overrides for auto-prioritization",
+    sql: `
+      -- User-taught default priority per sender ("all mail from this address
+      -- is fyi"). Checked before every other rule, including VIP.
+      CREATE TABLE IF NOT EXISTS sender_priority_overrides (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        email_address TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        UNIQUE(account_id, email_address)
+      );
+    `,
+  },
+  {
+    version: 30,
+    description: "Calendar events: recurrence rule and reminders",
+    sql: `
+      -- RFC 5545 RRULE string (e.g. "FREQ=WEEKLY;BYDAY=MO") for recurring
+      -- events. NULL for one-off events.
+      ALTER TABLE calendar_events ADD COLUMN rrule TEXT;
+
+      -- Minutes before start to fire an OS notification. NULL = no reminder.
+      ALTER TABLE calendar_events ADD COLUMN reminder_minutes INTEGER;
+    `,
+  },
+  {
+    version: 31,
+    description: "Jet notification decision threshold and toggle",
+    sql: `
+      -- Minimum Jet confidence for the notify/silent decision. Lower values
+      -- trust the local model more; higher values fall back to the rule-based
+      -- notification policy more often.
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('jet_notify_confidence', '0.5');
+
+      -- When Jet is the active decision provider, let it fine-filter
+      -- notifications inside the allowed categories.
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('smart_notify_use_jet', 'true');
+    `,
+  },
+  {
+    version: 32,
+    description: "First-class categories and global ordered classification rules",
+    sql: `
+      -- Categories become first-class, editable records instead of a fixed
+      -- list baked into the UI. Rules reference a category by name.
+      CREATE TABLE IF NOT EXISTS categories (
+        name TEXT PRIMARY KEY,
+        icon TEXT,
+        color TEXT,
+        position INTEGER NOT NULL DEFAULT 0,
+        archive INTEGER NOT NULL DEFAULT 0,
+        notify INTEGER NOT NULL DEFAULT 1,
+        description TEXT,
+        is_builtin INTEGER NOT NULL DEFAULT 0,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+
+      -- One global, ordered list of classification rules. Conditions are a
+      -- JSON array of { field, operator, value }; first matching rule wins.
+      CREATE TABLE IF NOT EXISTS category_rules (
+        id TEXT PRIMARY KEY,
+        position INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        match_all INTEGER NOT NULL DEFAULT 1,
+        conditions TEXT NOT NULL DEFAULT '[]',
+        category TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_category_rules_position ON category_rules(position);
+
+      -- Provenance so the UI can explain why a thread landed where it did.
+      ALTER TABLE thread_categories ADD COLUMN source TEXT;
+      ALTER TABLE thread_categories ADD COLUMN matched_rule_id TEXT;
+      ALTER TABLE thread_categories ADD COLUMN confidence REAL;
+
+      -- AI classification controls (default on, local model preferred).
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_auto_categorize', 'true');
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('ai_classify_level', 'balanced');
+    `,
+  },
+  {
+    version: 33,
+    description: "Unified rule engine: one rules table for all automation",
+    sql: `
+      -- A single ordered list of rules that unifies category classification,
+      -- mail filters and smart labels. Conditions reuse the category rule
+      -- shape; actions describe what to do when the rule matches.
+      CREATE TABLE IF NOT EXISTS rules (
+        id TEXT PRIMARY KEY,
+        account_id TEXT,
+        name TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        match_all INTEGER NOT NULL DEFAULT 1,
+        conditions TEXT NOT NULL DEFAULT '[]',
+        actions TEXT NOT NULL DEFAULT '[]',
+        origin TEXT NOT NULL DEFAULT 'category',
+        created_by TEXT NOT NULL DEFAULT 'user',
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      );
+      CREATE INDEX IF NOT EXISTS idx_rules_position ON rules(position);
+      CREATE INDEX IF NOT EXISTS idx_rules_account ON rules(account_id);
+
+      -- Carry over any category rules that already exist (upgrade path). Fresh
+      -- installs are seeded from category_rules by the app at startup instead.
+      INSERT OR IGNORE INTO rules (id, account_id, name, position, enabled, match_all, conditions, actions, origin, created_by, created_at)
+      SELECT id, NULL, category, position, enabled, match_all, conditions,
+        '[{"type":"setCategory","category":"' || replace(category, '"', '\\"') || '"}]',
+        'category', created_by, created_at
+      FROM category_rules;
+    `,
+  },
 ];
 
 /**
- * Split a SQL string into individual statements, correctly handling
- * BEGIN...END blocks (e.g. inside CREATE TRIGGER) that contain semicolons.
+ * Split a SQL string into individual statements, correctly handling:
+ * - `--` line comments and slash-star block comments — semicolons inside a
+ *   comment never split, and BEGIN/END words inside one are not counted
+ * - quoted strings and identifiers (single/double/backtick-quoted) — a `;`
+ *   inside quotes never splits
+ * - BEGIN...END blocks (e.g. inside CREATE TRIGGER) that contain semicolons
+ *
+ * The comment handling is not cosmetic: a migration comment like
+ * `-- source = 'gmail'; hand-added ...` used to be cut at the `;`, and the
+ * comment's tail was executed as its own statement ("near \"hand\": syntax
+ * error"), which aborted the whole migration run.
  */
-function splitStatements(sql: string): string[] {
+export function splitStatements(sql: string): string[] {
   const statements: string[] = [];
   let current = "";
-  let depth = 0;
+  let depth = 0; // BEGIN...END nesting inside trigger bodies
+  let inLineComment = false;
+  let inBlockComment = false;
+  let quote: "'" | '"' | "`" | null = null;
   const upper = sql.toUpperCase();
 
   for (let i = 0; i < sql.length; i++) {
-    // Check for BEGIN keyword at word boundary
+    const ch = sql[i]!;
+    const next = i + 1 < sql.length ? sql[i + 1] : undefined;
+
+    // Inside a `--` comment: everything up to the newline belongs to it.
+    if (inLineComment) {
+      current += ch;
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+
+    // Inside a /* */ comment: watch for the closing delimiter.
+    if (inBlockComment) {
+      current += ch;
+      if (ch === "*" && next === "/") {
+        current += next;
+        i++;
+        inBlockComment = false;
+      }
+      continue;
+    }
+
+    // Inside a quoted string/identifier: `;` here is data, not a separator.
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      current += ch;
+      inLineComment = true;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      current += ch;
+      inBlockComment = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      current += ch;
+      quote = ch;
+      continue;
+    }
+
+    // BEGIN keyword at word boundary (outside comments and strings)
     if (
       upper.startsWith("BEGIN", i) &&
       (i === 0 || /\W/.test(sql[i - 1]!)) &&
@@ -797,7 +1059,7 @@ function splitStatements(sql: string): string[] {
       depth++;
     }
 
-    // Check for END keyword at word boundary
+    // END keyword at word boundary
     if (
       upper.startsWith("END", i) &&
       (i === 0 || /\W/.test(sql[i - 1]!)) &&
@@ -807,12 +1069,12 @@ function splitStatements(sql: string): string[] {
       depth--;
     }
 
-    if (sql[i] === ";" && depth === 0) {
+    if (ch === ";" && depth === 0) {
       const trimmed = current.trim();
       if (trimmed.length > 0) statements.push(trimmed);
       current = "";
     } else {
-      current += sql[i];
+      current += ch;
     }
   }
 
@@ -864,12 +1126,19 @@ export async function runMigrations(): Promise<void> {
     // Split SQL into individual statements, respecting BEGIN...END blocks
     const statements = splitStatements(migration.sql);
 
-    // Use a transaction so migrations are all-or-nothing
-    await db.execute("BEGIN");
-    try {
+    // Run each migration as one all-or-nothing transaction, pinned on the
+    // single writer connection via `withTransaction`. A raw
+    // `db.execute("BEGIN")` leaves the transaction open on a *pooled*
+    // connection: the next caller that grabs the same writer (StrictMode
+    // double-init, Vite HMR remount, or another window's runMigrations —
+    // ThreadWindow/ComposerWindow both call it) fails with "cannot start a
+    // transaction within a transaction" and the two runs roll each other
+    // back, leaving the schema silently stuck at an old version. The pinned
+    // BEGIN IMMEDIATE + JS queue serializes concurrent runs safely.
+    await withTransaction(async (tx) => {
       for (const statement of statements) {
         try {
-          await db.execute(statement);
+          await tx.execute(statement);
         } catch (err) {
           // Tolerate "duplicate column" errors from ALTER TABLE ADD COLUMN
           // in case a migration was partially applied previously
@@ -882,15 +1151,11 @@ export async function runMigrations(): Promise<void> {
         }
       }
 
-      await db.execute(
+      await tx.execute(
         "INSERT OR IGNORE INTO _migrations (version, description) VALUES ($1, $2)",
         [migration.version, migration.description],
       );
-      await db.execute("COMMIT");
-    } catch (err) {
-      await db.execute("ROLLBACK").catch(() => {});
-      throw err;
-    }
+    });
   }
 
   console.log("All migrations applied.");

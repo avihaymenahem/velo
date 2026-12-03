@@ -25,6 +25,7 @@ import {
   Keyboard,
   Command,
   FolderSearch,
+  FolderSync,
   Filter,
   Zap,
   Star,
@@ -62,6 +63,8 @@ import {
   Paperclip,
   Tags,
   FolderInput,
+  Flag,
+  EyeOff,
 } from "lucide-react";
 
 // ---------- Types ----------
@@ -165,9 +168,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "IMAP/SMTP account setup",
         summary: "Add a non-Gmail email account via IMAP and SMTP.",
         description:
-          "To add an IMAP/SMTP account, click 'Add IMAP Account' in the account switcher. The setup wizard has four steps: (1) enter your email, display name, and password or OAuth2 credentials; (2) configure IMAP server settings (host, port, security); (3) configure SMTP server settings; (4) test the connection. For popular providers like Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, and GMX, server settings are auto-discovered when you enter your email address. Outlook/Hotmail accounts require OAuth2 authentication (basic password auth is disabled by Microsoft). Yahoo supports both OAuth2 and app passwords. Your credentials are encrypted with AES-256-GCM before being stored locally.",
+          "To add an IMAP/SMTP account, click 'Add IMAP Account' in the account switcher. The setup wizard has four steps: (1) enter your email, display name, and password or OAuth2 credentials; (2) configure IMAP server settings (host, port, security); (3) configure SMTP server settings; (4) test the connection. For popular providers like Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, GMX, 163/126, and QQ, server settings are auto-discovered when you enter your email address. Custom-domain providers (163 Enterprise, Tencent Exmail, Alibaba Enterprise Mail) can be filled in with one click using the 'Common Providers' quick-pick buttons. Outlook/Hotmail accounts require OAuth2 authentication (basic password auth is disabled by Microsoft). Yahoo supports both OAuth2 and app passwords. Your credentials are encrypted with AES-256-GCM before being stored locally.",
         tips: [
-          { text: "Auto-discovery works for Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, and GMX." },
+          { text: "Auto-discovery works for Outlook, Yahoo, iCloud, Fastmail, Zoho, AOL, GMX, 163/126, and QQ." },
+          { text: "Use the 'Common Providers' quick-pick buttons for 163 Enterprise Mail, 163/126, QQ Mail, Tencent Enterprise Mail, and Alibaba Enterprise Mail — they fill in the server settings for you." },
           { text: "Outlook/Hotmail requires OAuth2 — register an app in Azure Portal to get a Client ID." },
           { text: "Yahoo supports OAuth2 or app passwords — OAuth2 is recommended." },
           { text: "For OAuth2, set the redirect URI to http://localhost:17248 in your app registration." },
@@ -175,6 +179,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Security options: SSL/TLS (most secure), STARTTLS, or None." },
           { text: "Both IMAP and SMTP connections are tested before saving." },
           { text: "IMAP folders are automatically mapped to labels in the sidebar." },
+        ],
+        relatedSettingsTab: "accounts",
+      },
+      {
+        id: "netease-qq-mail-setup",
+        icon: Mail,
+        title: "163 / NetEase & QQ Mail setup",
+        summary: "Connect 163 Enterprise Mail, 163/126 Mail, QQ Mail, and other Chinese providers.",
+        description:
+          "Chinese email providers (163 Enterprise Mail, 163/126/yeah.net, QQ Mail) work over IMAP/SMTP and require a client authorization code instead of your login password. In the first step of the add-account wizard, click the matching 'Common Providers' button (e.g. '163 Enterprise Mail') to fill in the server settings — this is the reliable path for custom company domains like you@yourcompany.com, where automatic discovery can't guess the right servers. Then generate a client authorization code in your webmail settings (NetEase: Settings → Account & Security → Client Settings; QQ: Settings → Account → POP3/IMAP/SMTP) and paste it as the password. Tencent Exmail and Alibaba Enterprise Mail also have quick-pick buttons and accept the regular login password.",
+        tips: [
+          { text: "163 Enterprise Mail: IMAP imaphz.qiye.163.com:993 SSL, SMTP smtphz.qiye.163.com:465 SSL — filled in by the quick-pick button." },
+          { text: "163/126/QQ Mail: use an authorization code from webmail settings (NetEase: Settings → Account & Security → Client Settings; QQ: Settings → Account → POP3/IMAP/SMTP), not your login password." },
+          { text: "Error 'ERR.LOGIN.REQCODE' means you typed your login password instead of the authorization code; 'LOGIN.PERMDENY' means IMAP/SMTP access is disabled for the account." },
+          { text: "NetEase only lets clients fetch the last 30 days of mail by default — open the webmail settings and set the fetch range to 'All' to sync older messages." },
         ],
         relatedSettingsTab: "accounts",
       },
@@ -337,7 +356,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Undo send",
         summary: "Brief window to cancel a sent email.",
         description:
-          "After you hit send, a toast notification appears with an \"Undo\" button. Click it to cancel the send before the email is actually delivered. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email is queued locally but not yet sent to Gmail's servers. Once the window expires, the email is sent and cannot be recalled.",
+          "After you hit send, a toast notification appears with an \"Undo\" button. Click it to cancel the send before the email is actually delivered. You can set how long this window lasts — from 5 to 30 seconds. During the undo window, the email is queued locally but not yet sent to the mail server. Once the window expires, the email is sent and cannot be recalled.",
         tips: [
           { text: "Set the undo delay (5-30 seconds) in Settings > Composing." },
           { text: "The undo toast appears at the bottom of the screen after sending." },
@@ -771,6 +790,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           {
             text: "Choose which model to use for each provider in Settings (e.g., Claude Haiku 4.5, GPT-4o Mini, Gemini 2.5 Flash).",
           },
+          { text: "You can also point the app at any OpenAI-compatible API — see Custom AI provider below." },
           { text: "Your data goes directly to the provider API — no middleman." },
           { text: "API keys are stored securely in your local database." },
           { text: "AI results are cached locally to reduce API calls." },
@@ -853,6 +873,88 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "AI searches your local database for relevant emails." },
           { text: "Answers include references to specific threads you can click to open." },
         ],
+      },
+      {
+        id: "email-priorities",
+        icon: Flag,
+        title: "Email priority triage",
+        summary: "AI flags what needs action so you can skip the rest.",
+        description:
+          "Every new inbox email is automatically graded into four levels: Urgent (must handle today), Action Needed (reply or do something), FYI (just be aware), and Low (can skip). Bulk mail like promotions is flagged Low without any AI call, VIP senders are always Urgent, automated Updates mail (except security-critical subjects) lands in FYI, and senders you receive plenty of mail from but have never once replied to are treated as broadcast sources — daily reports and digests land in FYI instead of cluttering your action list. Only the ambiguous ones go to the AI batch, and it knows whether you have ever replied to a sender. Open the \"Needs Action\" view in the sidebar to see only unread Urgent and Action emails — the daily digest card there summarizes today's low-priority mail in one paragraph so you can skip reading them individually.",
+        tips: [
+          { text: "Open \"Needs Action\" in the sidebar to see only what needs you." },
+          { text: "Urgent threads show a red flag and a red edge stripe; Action shows an orange flag." },
+          { text: "Sort any list by priority with the sort menu in the list header." },
+          { text: "Right-click a thread, or use the chip row in the thread view, to override the priority manually — manual choices stick." },
+          { text: "Right-click a thread and choose \"Remember Sender Priority\" to teach triage a default level for every future email from that sender — or set it in the contact sidebar next to the star." },
+          { text: "Select several threads in \"Needs Action\" and use the flag buttons to mark them FYI in bulk — the second button also remembers those senders." },
+          { text: "Notifications only fire for Urgent and Action emails." },
+          { text: "Toggle auto-prioritization in Settings > AI > Auto-prioritize inbox." },
+        ],
+        relatedSettingsTab: "ai",
+      },
+      {
+        id: "ai-auto-file",
+        icon: FolderInput,
+        title: "AI auto-file (IMAP)",
+        summary: "AI files new inbox mail into your IMAP folders — labels only.",
+        description:
+          "For IMAP accounts, AI can look at each new inbox conversation and add the matching folder label (Projects, Receipts, Travel…), so your inbox stays clean without rules. It only ever adds a local label — your mail is never moved on the server, so removing the label fully undoes it. Matching runs on the local Jet model first, with your configured chat AI as fallback, and each conversation is only processed once.",
+        tips: [
+          { text: "Turn it on in Settings > AI > Auto-file inbox (IMAP folders)." },
+          { text: "Only local labels are applied — nothing is moved on the server." },
+          { text: "Removing the label from a thread puts it right back, with no server round-trip." },
+          { text: "Works best when your folder names describe their content (Projects, Invoices…)." },
+        ],
+        relatedSettingsTab: "ai",
+      },
+      {
+        id: "custom-ai-provider",
+        icon: Server,
+        title: "Custom AI provider",
+        summary: "Use any OpenAI-compatible API as your AI backend.",
+        description:
+          "Beyond the built-in providers, you can point the app at any OpenAI-compatible API — Zhipu GLM, DeepSeek, Kimi, Qwen, magpie, or a self-hosted endpoint. Enter a Base URL, an API key (optional for local servers), and a model name; preset buttons fill in the common providers automatically. All AI features — summaries, smart replies, compose, prioritization, and the daily digest — work through it.",
+        tips: [
+          { text: "Choose \"Custom (OpenAI-compatible)\" in Settings > AI." },
+          { text: "Preset buttons fill in Zhipu GLM, DeepSeek, Kimi, and Qwen automatically." },
+          { text: "Run the magpie gateway? Its preset fills the URL and key and fetches the model list (provider/model names) for one-click setup." },
+          { text: "The API key is optional — local OpenAI-compatible endpoints work without one." },
+          { text: "Use Test Connection to verify your settings before saving." },
+        ],
+        relatedSettingsTab: "ai",
+      },
+      {
+        id: "local-decision-model",
+        icon: Zap,
+        title: "Local decision model (Jet)",
+        summary: "Sort and prioritize mail on your machine, without the cloud.",
+        description:
+          "For sorting and triage, the app can use a small model that runs entirely on your computer instead of calling a cloud API. It runs in a local Jet server (jet-0.6b) and decides an email's category, priority, and matching smart labels in a single pass — usually in a fraction of a second and with no API cost. When it is not confident about a result, that email falls back to the AI provider you configured, so accuracy does not drop.",
+        tips: [
+          { text: "Turn it on in Settings > AI > Local Decision Model (Jet)." },
+          { text: "Start the local server first: python -m app.main in the jev-style-mlx directory." },
+          { text: "Use Test Connection to confirm the server is reachable." },
+          { text: "Lower the confidence thresholds to trust the local model more; raise them to fall back to cloud AI more often." },
+        ],
+        relatedSettingsTab: "ai",
+      },
+      {
+        id: "ai-data-privacy",
+        icon: EyeOff,
+        title: "AI data privacy",
+        summary: "Control exactly what email content leaves your machine.",
+        description:
+          "Every AI request passes through a privacy gate that decides how much of an email is sent. L0 sends only the sender and subject, L1 sends the body with sensitive values (API keys, verification codes, ID and card numbers, phone numbers) masked locally first, and L2 sends the full text. Background automations like auto-sorting only ever see metadata, reading features like summaries send redacted bodies, and text you wrote yourself goes as-is. A small badge on summaries and smart replies shows which level was used, and every request is recorded in a local audit log you can review.",
+        tips: [
+          { text: "Set a global level and per-feature overrides in Settings > AI > AI Data Privacy." },
+          { text: "L0 · Metadata only — the AI sees just sender and subject, no body." },
+          { text: "L1 · Redacted — sensitive values are masked on your machine before anything is sent." },
+          { text: "The badge next to summaries and smart replies shows the level and how many items were redacted." },
+          { text: "Add custom sensitive terms (names, project codes) to always mask them too." },
+          { text: "The AI request log records every call — feature, level, destination — but never the content itself." },
+        ],
+        relatedSettingsTab: "ai",
       },
     ],
   },
@@ -1009,17 +1111,58 @@ export const HELP_CATEGORIES: HelpCategory[] = [
       {
         id: "calendar-integration",
         icon: Calendar,
-        title: "Google Calendar integration",
-        summary: "View and manage your calendar alongside email.",
+        title: "Calendar integration",
+        summary: "View and manage Google Calendar and CalDAV events alongside email.",
         description:
-          "Access your Google Calendar directly from the sidebar. Switch between day, week, and month views. See all your events with color-coded calendar support (if you have multiple Google calendars). Create new events directly from the app without switching to a browser. The calendar uses the same Google account as your email and refreshes automatically. Navigate between dates with the toolbar controls.",
+          "Access your calendars directly from the sidebar — Google Calendar accounts work out of the box with the same OAuth as your email, and any account can connect a CalDAV server in Settings → Accounts. All calendars merge into one view, each with its own color. The current view and date live in the URL, so you can bookmark or navigate back and forth. Events refresh automatically in the background.",
         tips: [
           { text: "Open Calendar from the sidebar navigation." },
-          { text: "Switch between Day, Week, and Month views from the toolbar." },
-          { text: "Click on a time slot to create a new event." },
-          { text: "Supports multiple Google calendars with color coding." },
-          { text: "Calendar uses the same Google OAuth as your email." },
+          { text: "Switch between Day, Week, and Month views from the toolbar.", shortcut: "d / w / m" },
+          { text: "Tick calendars on or off in the left rail to control what is shown." },
+          { text: "Choose which calendar new events are written to at the bottom of the left rail." },
           { text: "Events refresh automatically in the background." },
+        ],
+      },
+      {
+        id: "calendar-views",
+        icon: CalendarClock,
+        title: "Day, week and month views",
+        summary: "Timed events, overlap layout, current-time line, drag and drop.",
+        description:
+          "Week and day views position every event at its real start time with its length shown to scale, and overlapping events sit side by side. A red line marks the current time and the view scrolls to it automatically. In the month view, multi-day and all-day events span across days as bars, and days with more events than fit show a '+N more' link that opens the full day list. Drag on empty space to create an event, drag a block to move it, or drag its bottom edge to change its duration — all snapping to 15 minutes.",
+        tips: [
+          { text: "Go to today", shortcut: "t" },
+          { text: "Move to the previous or next period", shortcut: "← / →" },
+          { text: "Click a day header in week view to zoom into that day." },
+          { text: "Use the mini month calendar in the left rail to jump to any date." },
+          { text: "Changes are applied instantly and synced to the server right after." },
+        ],
+      },
+      {
+        id: "calendar-quick-add",
+        icon: Wand2,
+        title: "Quick add and natural language events",
+        summary: "Click empty space for a fast form, or describe the event in plain language.",
+        description:
+          "Clicking or dragging on empty calendar space opens a compact quick-create popover with just title, time, and calendar — press More options for the full form with all-day, repeat, reminders, location, and attendees (with autocomplete from your contacts). The toolbar also accepts natural language: type things like 'Friday 3pm coffee with Wei' and press Enter — AI parses it into a pre-filled event form that you confirm before saving. Editing an event shows the same form, and deleting offers an undo.",
+        tips: [
+          { text: "Create a new event", shortcut: "n" },
+          { text: "Press Enter in the quick-create popover to save without touching the mouse." },
+          { text: "Natural-language quick add goes through the AI privacy gate like every other AI feature — see Settings → AI." },
+          { text: "Recurring events can be daily, weekly, monthly, or yearly." },
+        ],
+      },
+      {
+        id: "calendar-email-link",
+        icon: MailPlus,
+        title: "Email and calendar together",
+        summary: "Turn emails and .ics invites into calendar events, with reminders.",
+        description:
+          "Calendar invitations attached to emails (.ics files) show an 'Add to calendar' button that parses the invitation and opens it as a pre-filled event form — pick the calendar and save. Any email can also become an event: the toolbar button in the reading pane uses the subject as title and the sender as attendee. Events with a reminder fire an OS notification a few minutes before they start, so meeting invites you accept here actually remind you.",
+        tips: [
+          { text: "Look for 'Add to calendar' on .ics attachments." },
+          { text: "Use the calendar button above an email to schedule it as an event." },
+          { text: "Reminders can be set from 5 minutes up to a day before the event." },
         ],
       },
     ],
@@ -1096,6 +1239,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
     label: "Appearance & Layout",
     icon: Palette,
     cards: [
+      {
+        id: "language",
+        icon: Globe,
+        title: "App language",
+        summary: "Use Velo in English or Simplified Chinese.",
+        description:
+          "Choose the interface language: English or Simplified Chinese (简体中文). The setting applies immediately to the whole app — sidebar, email list, composer, settings, and help pages all switch at once, without restarting. Your choice is saved and restored on every launch, and each pop-out window follows it too.",
+        tips: [
+          { text: "Change language in Settings > General > Language." },
+          { text: "The switch applies instantly — no restart needed." },
+          { text: "Pop-out thread and compose windows follow the language too." },
+          { text: "Help pages are fully translated for each language." },
+        ],
+        relatedSettingsTab: "general",
+      },
       {
         id: "theme",
         icon: Sun,
@@ -1190,8 +1348,54 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Click the account switcher at the top of the sidebar to switch." },
           { text: "Mix Gmail and IMAP accounts — they work side by side." },
           { text: "Each account has independent inbox, labels, and sync." },
-          { text: "Add or remove accounts in Settings > Accounts." },
+          { text: "Add, edit or remove accounts in Settings > Accounts." },
           { text: "Re-authorize a Gmail account if the token expires." },
+        ],
+        relatedSettingsTab: "accounts",
+      },
+      {
+        id: "account-settings",
+        icon: PenLine,
+        title: "Edit an account",
+        summary: "Name, sync range, identities, calendar and server — one page per account.",
+        description:
+          "Settings > Accounts is a two-pane page: the account list on the left, the selected account's details on the right, split into General, Send-As Aliases, Calendar and Server tabs. General sets the display name, how far back the next full resync reaches (per account, or follow the global window), and whether the mailbox is shared. Server holds the IMAP/SMTP hosts, ports, encryption, username and password — leave the password field empty to keep the stored one. The calendar tab holds the CalDAV connection for that account. Resync and Remove account sit at the bottom of the page.",
+        tips: [
+          { text: "The display name shows in the sidebar and on mail you send." },
+          { text: "A per-account sync range applies to the next full resync." },
+          { text: "Saving server settings reconnects IMAP right away — no restart." },
+          { text: "Shared mailboxes are just accounts: add support@ with the same server and password." },
+          { text: "Removing an account also deletes its cached mail, identities and calendars from this device." },
+        ],
+        relatedSettingsTab: "accounts",
+      },
+      {
+        id: "send-as-identities",
+        icon: Mail,
+        title: "Send-as identities",
+        summary: "Send from aliases and shared addresses, verified per account.",
+        description:
+          "Every account keeps its own list of send-as identities. Gmail accounts sync theirs from Gmail's settings — press Sync from Gmail to refresh — and one of them is the default sender. IMAP accounts have no such API, so you add identities by hand: Velo verifies one by sending a test message from that address to itself, and the server's answer (or refusal) is stored on the identity. The Composer's From selector offers the identities of the account you are writing from, and replies automatically use the address the message arrived at.",
+        tips: [
+          { text: "Verification sends a real message, so it proves the server allows that From address." },
+          { text: "A failed verification keeps the server's error on the identity." },
+          { text: "Adding an identity does not create a mailbox — it only changes the From header." },
+          { text: "Only identities you added yourself can be removed; Gmail's list is read-only." },
+        ],
+        relatedSettingsTab: "accounts",
+      },
+      {
+        id: "multi-account-calendar",
+        icon: Calendar,
+        title: "Calendars across accounts",
+        summary: "Every account's calendars in one view, grouped by account.",
+        description:
+          "The Calendar page does not follow the active mail account. Google Calendar and CalDAV calendars from every account are merged into one month/week/day view, each keeping its own colour. The sidebar groups them by account; untick a calendar to hide it without stopping its sync. Pick the write target at the bottom of that list (New events go to) — new events created from any account land there unless you choose another calendar in the create dialog. Each account syncs its calendars independently, and a re-authorization banner appears only for the account that needs it.",
+        tips: [
+          { text: "Hiding a calendar only changes its visibility; it keeps syncing." },
+          { text: "The write target is global: one calendar for all accounts." },
+          { text: "Set up or change CalDAV per account in Settings > Accounts > Calendar." },
+          { text: "Colours come from the server, so the same calendar looks the same everywhere." },
         ],
         relatedSettingsTab: "accounts",
       },
@@ -1254,6 +1458,21 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         ],
       },
       {
+        id: "lazy-folder-sync",
+        icon: FolderSync,
+        title: "Lazy folder sync (IMAP)",
+        summary: "Big IMAP folders sync on first open, not all at once.",
+        description:
+          "IMAP accounts sync the folders that carry live mail — INBOX, Sent, Drafts, and Junk — first, and show every other folder in the sidebar without fetching its mail up front. The first time you open such a folder, its mail is fetched then; right-clicking a folder and choosing \"Sync this folder\" does the same on demand. Once a folder has synced, it joins the normal 60-second delta sync like any other.",
+        tips: [
+          { text: "Open a folder (or right-click → \"Sync this folder\") to fetch its mail." },
+          { text: "INBOX, Sent, Drafts, and Junk always sync automatically." },
+          { text: "While searching, a hint shows how many folders aren't synced yet — use \"Sync all folders\" there to fetch the rest in one go." },
+          { text: "Prefer fetching everything up front? Turn it off in Settings > General > Lazy folder sync." },
+        ],
+        relatedSettingsTab: "general",
+      },
+      {
         id: "offline-mode",
         icon: WifiOff,
         title: "Offline mode",
@@ -1303,6 +1522,11 @@ export const CONTEXTUAL_TIPS: Record<string, ContextualTip> = {
   "ai-provider": {
     title: "AI provider",
     body: "Choose between Claude, OpenAI, or Gemini. Bring your own API key — your data is sent directly to the provider, never through a middleman.",
+    helpTopic: "ai-features",
+  },
+  "ai-data-privacy": {
+    title: "AI data privacy",
+    body: "L0 sends only sender and subject, L1 sends the body with sensitive values masked locally first, and L2 sends the full text. Every request is recorded in the local AI request log.",
     helpTopic: "ai-features",
   },
   "search-operators": {

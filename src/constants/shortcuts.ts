@@ -54,6 +54,15 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "app.help", keys: "?", desc: "Show keyboard shortcuts" },
     { id: "app.syncFolder", keys: "F5", desc: "Sync current folder" },
   ]},
+  { category: "Calendar", items: [
+    { id: "cal.today", keys: "t", desc: "Calendar: go to today" },
+    { id: "cal.prev", keys: "ArrowLeft", desc: "Calendar: previous period" },
+    { id: "cal.next", keys: "ArrowRight", desc: "Calendar: next period" },
+    { id: "cal.viewDay", keys: "d", desc: "Calendar: switch to day view" },
+    { id: "cal.viewWeek", keys: "w", desc: "Calendar: switch to week view" },
+    { id: "cal.viewMonth", keys: "m", desc: "Calendar: switch to month view" },
+    { id: "cal.new", keys: "n", desc: "Calendar: create event" },
+  ]},
 ];
 
 /**

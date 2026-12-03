@@ -1,3 +1,10 @@
+import { getLanguage, t } from "@/i18n";
+
+/** Locale that follows the app language (used for Intl date formatting). */
+function appLocale(): string {
+  return getLanguage() === "zh-CN" ? "zh-CN" : "en-US";
+}
+
 /**
  * Format a unix timestamp (milliseconds) into a relative date string.
  */
@@ -9,7 +16,7 @@ export function formatRelativeDate(timestamp: number): string {
 
   // Today: show time
   if (isSameDay(date, now)) {
-    return date.toLocaleTimeString(undefined, {
+    return date.toLocaleTimeString(appLocale(), {
       hour: "numeric",
       minute: "2-digit",
     });
@@ -19,24 +26,24 @@ export function formatRelativeDate(timestamp: number): string {
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   if (isSameDay(date, yesterday)) {
-    return "Yesterday";
+    return t("Yesterday");
   }
 
   // Within last 7 days: show day name
   if (diffDays < 7) {
-    return date.toLocaleDateString(undefined, { weekday: "short" });
+    return date.toLocaleDateString(appLocale(), { weekday: "short" });
   }
 
   // Same year: show month + day
   if (date.getFullYear() === now.getFullYear()) {
-    return date.toLocaleDateString(undefined, {
+    return date.toLocaleDateString(appLocale(), {
       month: "short",
       day: "numeric",
     });
   }
 
   // Older: show full date
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(appLocale(), {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -48,7 +55,7 @@ export function formatRelativeDate(timestamp: number): string {
  */
 export function formatFullDate(timestamp: number): string {
   const date = new Date(timestamp);
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(appLocale(), {
     weekday: "short",
     month: "short",
     day: "numeric",

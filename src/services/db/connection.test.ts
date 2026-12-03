@@ -1,42 +1,48 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Mock Database before importing module under test
-const mockExecute = vi.fn();
-const mockSelect = vi.fn();
-const mockDb = { execute: mockExecute, select: mockSelect };
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
 
-vi.mock("@tauri-apps/plugin-sql", () => ({
-  default: {
-    load: vi.fn(() => Promise.resolve(mockDb)),
-  },
-}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 
-// Use dynamic import so mocks are in place
+// Use dynamic import so the mock is in place
 const { withTransaction, getDb } = await import("./connection");
 
 describe("withTransaction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockExecute.mockResolvedValue(undefined);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_transaction_begin") return 1;
+      return undefined;
+    });
   });
 
-  it("executes BEGIN, callback, COMMIT in order", async () => {
-    const callOrder: string[] = [];
-    mockExecute.mockImplementation(async (sql: string) => {
-      callOrder.push(sql);
+  it("opens a transaction, runs the callback, then commits", async () => {
+    const order: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+      if (cmd === "db_transaction_begin") return 1;
+      return undefined;
     });
 
-    await withTransaction(async () => {
-      callOrder.push("callback");
+    await withTransaction(async (db) => {
+      order.push("callback");
+      await db.execute("INSERT INTO t VALUES (1)");
     });
 
-    expect(callOrder).toEqual(["BEGIN TRANSACTION", "callback", "COMMIT"]);
+    expect(order).toEqual([
+      "db_transaction_begin",
+      "callback",
+      "db_transaction_execute",
+      "db_transaction_commit",
+    ]);
   });
 
   it("rolls back on callback error", async () => {
-    const callOrder: string[] = [];
-    mockExecute.mockImplementation(async (sql: string) => {
-      callOrder.push(sql);
+    const order: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+      if (cmd === "db_transaction_begin") return 1;
+      return undefined;
     });
 
     await expect(
@@ -45,17 +51,18 @@ describe("withTransaction", () => {
       }),
     ).rejects.toThrow("callback failed");
 
-    expect(callOrder).toEqual(["BEGIN TRANSACTION", "ROLLBACK"]);
+    expect(order).toEqual(["db_transaction_begin", "db_transaction_rollback"]);
   });
 
-  it("handles ROLLBACK failure gracefully (SQLite auto-rollback)", async () => {
-    mockExecute.mockImplementation(async (sql: string) => {
-      if (sql === "ROLLBACK") {
-        throw new Error("cannot rollback - no transaction is active");
+  it("handles ROLLBACK failure gracefully (already rolled back)", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_transaction_begin") return 1;
+      if (cmd === "db_transaction_rollback") {
+        throw new Error("no transaction is active");
       }
+      return undefined;
     });
 
-    // Should still throw the original error, not the ROLLBACK error
     await expect(
       withTransaction(async () => {
         throw new Error("original error");
@@ -64,51 +71,56 @@ describe("withTransaction", () => {
   });
 
   it("serialises concurrent transactions via mutex", async () => {
-    const executionLog: string[] = [];
-
-    mockExecute.mockImplementation(async (sql: string) => {
-      executionLog.push(sql);
+    const log: string[] = [];
+    let seq = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_transaction_begin") {
+        log.push("begin");
+        return ++seq;
+      }
+      if (cmd === "db_transaction_commit") {
+        log.push("commit");
+      }
+      return undefined;
     });
 
-    // Launch two transactions concurrently
     const tx1 = withTransaction(async () => {
-      executionLog.push("tx1-work");
-      // Simulate async work
+      log.push("tx1-work");
       await new Promise((r) => setTimeout(r, 10));
-      executionLog.push("tx1-done");
+      log.push("tx1-done");
     });
-
     const tx2 = withTransaction(async () => {
-      executionLog.push("tx2-work");
+      log.push("tx2-work");
     });
 
     await Promise.all([tx1, tx2]);
 
-    // tx1 should fully complete (BEGIN, work, done, COMMIT) before tx2 starts
-    const tx1BeginIdx = executionLog.indexOf("BEGIN TRANSACTION");
-    const tx1CommitIdx = executionLog.indexOf("COMMIT");
-    const tx2BeginIdx = executionLog.lastIndexOf("BEGIN TRANSACTION");
-
-    expect(tx1BeginIdx).toBeLessThan(tx1CommitIdx);
-    expect(tx1CommitIdx).toBeLessThan(tx2BeginIdx);
+    expect(log).toEqual([
+      "begin",
+      "tx1-work",
+      "tx1-done",
+      "commit",
+      "begin",
+      "tx2-work",
+      "commit",
+    ]);
   });
 
   it("unblocks next transaction even if current one fails", async () => {
-    mockExecute.mockImplementation(async (sql: string) => {
-      if (sql === "ROLLBACK") {
-        // Simulate auto-rollback already happened
-        throw new Error("cannot rollback - no transaction is active");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "db_transaction_begin") return 1;
+      if (cmd === "db_transaction_rollback") {
+        throw new Error("no transaction is active");
       }
+      return undefined;
     });
 
-    // First transaction fails
     const tx1 = withTransaction(async () => {
       throw new Error("tx1 failed");
     }).catch(() => {
       /* expected */
     });
 
-    // Second transaction should still run
     let tx2Ran = false;
     const tx2 = withTransaction(async () => {
       tx2Ran = true;
@@ -125,5 +137,30 @@ describe("getDb", () => {
     const db1 = await getDb();
     const db2 = await getDb();
     expect(db1).toBe(db2);
+  });
+
+  it("routes writes made inside withTransaction through the transaction handle", async () => {
+    const commands: string[] = [];
+    invokeMock.mockImplementation(async (cmd: string) => {
+      commands.push(cmd);
+      if (cmd === "db_transaction_begin") return 1;
+      return undefined;
+    });
+
+    await withTransaction(async () => {
+      const db = await getDb();
+      await db.execute("INSERT INTO t VALUES (1)");
+    });
+
+    expect(commands).toEqual([
+      "db_transaction_begin",
+      "db_transaction_execute",
+      "db_transaction_commit",
+    ]);
+
+    // The active transaction is cleared again, so autocommit writes resume.
+    const outside = await getDb();
+    await outside.execute("INSERT INTO t VALUES (2)");
+    expect(commands[commands.length - 1]).toBe("db_execute");
   });
 });

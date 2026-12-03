@@ -11,8 +11,10 @@ import { initializeClients } from "./services/gmail/tokenManager";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
 import type { ColorThemeId } from "./constants/themes";
 import type { ComposerMode } from "./stores/composerStore";
+import { useI18nStore, useT } from "@/i18n";
 
 export default function ComposerWindow() {
+  const t = useT();
   const { setTheme, setFontScale, setColorTheme } = useUIStore();
   const { setAccounts } = useAccountStore();
   const [loading, setLoading] = useState(true);
@@ -24,6 +26,12 @@ export default function ComposerWindow() {
     async function init() {
       try {
         await runMigrations();
+
+        // Restore app language
+        const savedLanguage = await getSetting("language");
+        if (savedLanguage === "en" || savedLanguage === "zh-CN") {
+          useI18nStore.getState().setLanguage(savedLanguage);
+        }
 
         // Restore theme
         const savedTheme = await getSetting("theme");
@@ -172,7 +180,7 @@ export default function ComposerWindow() {
   if (loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary text-text-secondary">
-        <span className="text-sm">Loading composer...</span>
+        <span className="text-sm">{t("Loading composer...")}</span>
       </div>
     );
   }
@@ -180,7 +188,7 @@ export default function ComposerWindow() {
   if (error) {
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary text-text-secondary">
-        <span className="text-sm">{error}</span>
+        <span className="text-sm">{t(error)}</span>
       </div>
     );
   }

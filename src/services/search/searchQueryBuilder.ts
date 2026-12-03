@@ -5,15 +5,21 @@ interface BuiltQuery {
   params: unknown[];
 }
 
+export type SearchSortOrder = "relevance" | "date" | "auto";
+
+interface CoreQuery {
+  fromClause: string;
+  whereClauses: string[];
+  params: unknown[];
+  needsFts: boolean;
+}
+
 /**
- * Build a parameterized SQL query from a parsed search query.
- * Returns { sql, params } for safe execution.
+ * Build the shared FROM + WHERE clauses (and ordered params) for a parsed
+ * search query. Used by both the row query and the count query so the two
+ * always stay in sync.
  */
-export function buildSearchQuery(
-  parsed: ParsedSearchQuery,
-  accountId?: string,
-  limit = 50,
-): BuiltQuery {
+function buildCore(parsed: ParsedSearchQuery, accountId?: string): CoreQuery {
   const params: unknown[] = [];
   let paramIdx = 1;
 
@@ -32,7 +38,7 @@ export function buildSearchQuery(
     paramIdx++;
   }
 
-  // Account filter
+  // Account filter (omitted when accountId is undefined => search all accounts)
   if (accountId) {
     whereClauses.push(`m.account_id = $${paramIdx}`);
     params.push(accountId);
@@ -105,10 +111,41 @@ export function buildSearchQuery(
     paramIdx++;
   }
 
-  const whereStr = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
-  const orderBy = needsFts ? "ORDER BY rank" : "ORDER BY m.date DESC";
+  return { fromClause, whereClauses, params, needsFts };
+}
 
+/**
+ * Build a parameterized SQL query from a parsed search query.
+ * Returns { sql, params } for safe execution.
+ *
+ * @param accountId  When undefined, the search spans every account.
+ * @param limit      Max rows (message-level) to return.
+ * @param offset     Row offset for pagination.
+ * @param sort       "date" forces newest-first; "auto"/"relevance" ranks FTS
+ *                   matches by relevance when free text is present.
+ */
+export function buildSearchQuery(
+  parsed: ParsedSearchQuery,
+  accountId?: string,
+  limit = 50,
+  offset = 0,
+  sort: SearchSortOrder = "auto",
+): BuiltQuery {
+  const core = buildCore(parsed, accountId);
+
+  const whereStr = core.whereClauses.length > 0 ? `WHERE ${core.whereClauses.join(" AND ")}` : "";
+  const orderBy =
+    sort === "date" ? "ORDER BY m.date DESC" : core.needsFts ? "ORDER BY rank" : "ORDER BY m.date DESC";
+
+  const params = [...core.params];
+  const limitParam = params.length + 1;
   params.push(limit);
+  let limitClause = `LIMIT $${limitParam}`;
+  if (offset > 0) {
+    const offsetParam = params.length + 1;
+    params.push(offset);
+    limitClause += ` OFFSET $${offsetParam}`;
+  }
 
   const sql = `SELECT DISTINCT
     m.id as message_id,
@@ -119,11 +156,25 @@ export function buildSearchQuery(
     m.from_address,
     m.snippet,
     m.date,
-    ${needsFts ? "rank" : "0 as rank"}
-  ${fromClause}
+    ${core.needsFts ? "rank" : "0 as rank"}
+  ${core.fromClause}
   ${whereStr}
   ${orderBy}
-  LIMIT $${paramIdx}`;
+  ${limitClause}`;
 
   return { sql, params };
+}
+
+/**
+ * Build a COUNT query returning the number of distinct threads matching the
+ * parsed search query. Shares the exact WHERE clauses with buildSearchQuery.
+ */
+export function buildSearchCountQuery(
+  parsed: ParsedSearchQuery,
+  accountId?: string,
+): BuiltQuery {
+  const core = buildCore(parsed, accountId);
+  const whereStr = core.whereClauses.length > 0 ? `WHERE ${core.whereClauses.join(" AND ")}` : "";
+  const sql = `SELECT COUNT(DISTINCT m.thread_id) as count ${core.fromClause} ${whereStr}`;
+  return { sql, params: core.params };
 }

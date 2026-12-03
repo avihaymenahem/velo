@@ -9,7 +9,7 @@ vi.mock("@/services/db/connection", async (importOriginal) => {
 });
 
 import { getDb } from "@/services/db/connection";
-import { muteThread, unmuteThread, getMutedThreadIds, deleteAllThreadsForAccount } from "./threads";
+import { muteThread, unmuteThread, getMutedThreadIds, deleteAllThreadsForAccount, getUnreadInboxCountForAccount } from "./threads";
 import { createMockDb } from "@/test/mocks";
 
 const mockDb = createMockDb();
@@ -84,5 +84,34 @@ describe("threads service - mute", () => {
 
       expect(result.size).toBe(0);
     });
+  });
+});
+
+describe("threads service - getUnreadInboxCountForAccount", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getDb).mockResolvedValue(mockDb as unknown as Awaited<ReturnType<typeof getDb>>);
+  });
+
+  it("counts unread INBOX threads scoped to the account", async () => {
+    mockDb.select.mockResolvedValueOnce([{ count: 4 }]);
+
+    const result = await getUnreadInboxCountForAccount("acc-1");
+
+    expect(mockDb.select).toHaveBeenCalledWith(
+      `SELECT COUNT(*) as count FROM threads t
+     INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
+     WHERE tl.account_id = $1 AND tl.label_id = 'INBOX' AND t.is_read = 0`,
+      ["acc-1"],
+    );
+    expect(result).toBe(4);
+  });
+
+  it("returns 0 when there are no unread inbox threads", async () => {
+    mockDb.select.mockResolvedValueOnce([]);
+
+    const result = await getUnreadInboxCountForAccount("acc-1");
+
+    expect(result).toBe(0);
   });
 });

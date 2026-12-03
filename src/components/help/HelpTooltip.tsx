@@ -2,7 +2,9 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { HelpCircle } from "lucide-react";
 import { CONTEXTUAL_TIPS } from "@/constants/helpContent";
+import { CONTEXTUAL_TIPS_ZH } from "@/constants/helpContent.zh-CN";
 import { navigateToHelp } from "@/router/navigate";
+import { useT, useI18nStore } from "@/i18n";
 
 interface HelpTooltipProps {
   contextId: string;
@@ -10,7 +12,9 @@ interface HelpTooltipProps {
 }
 
 export function HelpTooltip({ contextId, size = 14 }: HelpTooltipProps) {
-  const tip = CONTEXTUAL_TIPS[contextId];
+  const t = useT();
+  const language = useI18nStore((s) => s.language);
+  const tip = language === "zh-CN" ? CONTEXTUAL_TIPS_ZH[contextId] : CONTEXTUAL_TIPS[contextId];
   const [open, setOpen] = useState(false);
   const iconRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -47,7 +51,7 @@ export function HelpTooltip({ contextId, size = 14 }: HelpTooltipProps) {
         onMouseLeave={hide}
         onClick={() => setOpen((v) => !v)}
         className="inline-flex items-center text-text-tertiary hover:text-text-secondary transition-colors"
-        aria-label={`Help: ${tip.title}`}
+        aria-label={t("Help: {title}", { title: tip.title })}
       >
         <HelpCircle size={size} />
       </button>
@@ -70,7 +74,7 @@ export function HelpTooltip({ contextId, size = 14 }: HelpTooltipProps) {
               onClick={handleLearnMore}
               className="mt-2 text-xs text-accent hover:text-accent-hover transition-colors"
             >
-              Learn more
+              {t("Learn more")}
             </button>
           </div>,
           document.body,

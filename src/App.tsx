@@ -13,9 +13,14 @@ import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
+import { getSearchPreferences } from "./services/search/searchHistory";
+import { useI18nStore } from "./i18n";
+import { useT } from "@/i18n";
 import {
   startBackgroundSync,
   stopBackgroundSync,
+  startIdleWatchers,
+  stopIdleWatchers,
   syncAccount,
   triggerSync,
   onSyncStatus,
@@ -57,6 +62,10 @@ import {
   startUpdateChecker,
   stopUpdateChecker,
 } from "./services/updateManager";
+import {
+  startEventReminderChecker,
+  stopEventReminderChecker,
+} from "./services/calendar/eventReminderManager";
 import { fetchSendAsAliases } from "./services/gmail/sendAs";
 import { getGmailClient } from "./services/gmail/tokenManager";
 import { invoke } from "@tauri-apps/api/core";
@@ -68,9 +77,12 @@ import { useTaskStore } from "./stores/taskStore";
 import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
 import { MoveToFolderDialog } from "./components/email/MoveToFolderDialog";
 import { OfflineBanner } from "./components/ui/OfflineBanner";
+import { ImapFetchRangeBanner } from "./components/ui/ImapFetchRangeBanner";
 import { UpdateToast } from "./components/ui/UpdateToast";
+import { Toast } from "./components/ui/Toast";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { formatSyncError } from "./utils/networkErrors";
+import { SyncProgressBar } from "./components/ui/SyncProgressBar";
+import { aggregateSync, type AccountSyncState } from "./utils/syncProgress";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
 import type { ColorThemeId } from "./constants/themes";
 import { router } from "./router";
@@ -95,6 +107,7 @@ function useRouterSyncBridge() {
 import { useThreadStore } from "./stores/threadStore";
 
 export default function App() {
+  const t = useT();
   const theme = useUIStore((s) => s.theme);
   const fontScale = useUIStore((s) => s.fontScale);
   const colorTheme = useUIStore((s) => s.colorTheme);
@@ -102,7 +115,8 @@ export default function App() {
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed);
   const [showAddAccount, setShowAddAccount] = useState(false);
   const [initialized, setInitialized] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [syncStates, setSyncStates] = useState<Map<string, AccountSyncState>>(new Map());
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [showAskInbox, setShowAskInbox] = useState(false);
@@ -157,15 +171,19 @@ export default function App() {
       const detail = (e as CustomEvent<{ threadIds: string[] }>).detail;
       setMoveToFolderState({ open: true, threadIds: detail.threadIds });
     };
+    // Settings → Accounts asks for the add-account dialog, which lives here.
+    const openAddAccount = () => setShowAddAccount(true);
     window.addEventListener("velo-toggle-command-palette", togglePalette);
     window.addEventListener("velo-toggle-shortcuts-help", toggleHelp);
     window.addEventListener("velo-toggle-ask-inbox", toggleAskInbox);
     window.addEventListener("velo-move-to-folder", handleMoveToFolder);
+    window.addEventListener("velo-add-account", openAddAccount);
     return () => {
       window.removeEventListener("velo-toggle-command-palette", togglePalette);
       window.removeEventListener("velo-toggle-shortcuts-help", toggleHelp);
       window.removeEventListener("velo-toggle-ask-inbox", toggleAskInbox);
       window.removeEventListener("velo-move-to-folder", handleMoveToFolder);
+      window.removeEventListener("velo-add-account", openAddAccount);
     };
   }, []);
 
@@ -189,8 +207,37 @@ export default function App() {
     async function init() {
       try {
         await runMigrations();
+      } catch (err) {
+        // A failed migration leaves the schema stale or broken. Continuing
+        // silently means every later query crashes on missing columns (e.g.
+        // "table accounts has no column named is_shared") — fail loudly here
+        // instead, with a visible error screen.
+        console.error("Migration failed:", err);
+        setInitError(err instanceof Error ? err.message : String(err));
+        invoke("close_splashscreen").catch(() => {});
+        return;
+      }
+
+      try {
+        await runMigrations();
 
         const ui = useUIStore.getState();
+
+        // Restore app language
+        const savedLanguage = await getSetting("language");
+        if (savedLanguage === "en" || savedLanguage === "zh-CN") {
+          useI18nStore.getState().setLanguage(savedLanguage);
+        }
+
+        // Load categories + classification rules (seeds on first run, before sync starts)
+        try {
+          const { useCategoryStore } = await import("./stores/categoryStore");
+          await useCategoryStore.getState().load();
+          const { ensureUnifiedRulesSeed } = await import("./services/rules/seed");
+          await ensureUnifiedRulesSeed();
+        } catch (err) {
+          console.error("Category load failed:", err);
+        }
 
         // Restore persisted theme
         const savedTheme = await getSetting("theme");
@@ -271,6 +318,17 @@ export default function App() {
           ui.setInboxViewMode(savedViewMode);
         }
 
+        // Restore email list sort order
+        const savedEmailSort = await getSetting("email_sort");
+        if (savedEmailSort === "date" || savedEmailSort === "priority") {
+          ui.setEmailSort(savedEmailSort);
+        }
+
+        // Restore remembered search scope and sort order
+        const searchPreferences = await getSearchPreferences();
+        useThreadStore.getState().setSearchScope(searchPreferences.scope);
+        useThreadStore.getState().setSearchSort(searchPreferences.sort);
+
         // Restore reduce motion preference
         const savedReduceMotion = await getSetting("reduce_motion");
         if (savedReduceMotion === "true") {
@@ -327,6 +385,11 @@ export default function App() {
           startBackgroundSync(activeIds);
         }
 
+        // Start near-instant IMAP IDLE watchers (polling above stays as fallback)
+        if (emailAccountIds.length > 0) {
+          void startIdleWatchers(emailAccountIds);
+        }
+
         // Start snooze, scheduled send, follow-up, bundle, and queue checkers
         startSnoozeChecker();
         startScheduledSendChecker();
@@ -334,6 +397,7 @@ export default function App() {
         startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
+        startEventReminderChecker();
 
         // Initialize notifications
         await initNotifications();
@@ -367,12 +431,14 @@ export default function App() {
 
     return () => {
       stopBackgroundSync();
+      void stopIdleWatchers();
       stopSnoozeChecker();
       stopScheduledSendChecker();
       stopFollowUpChecker();
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
+      stopEventReminderChecker();
       stopUpdateChecker();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();
@@ -385,22 +451,17 @@ export default function App() {
   useEffect(() => {
     const unsub = onSyncStatus((accountId, status, progress, error) => {
       if (status === "syncing") {
-        if (progress) {
-          if (progress.phase === "messages") {
-            setSyncStatus(
-              `Syncing: ${progress.current}/${progress.total} messages`,
-            );
-          } else if (progress.phase === "labels") {
-            setSyncStatus("Syncing labels...");
-          } else if (progress.phase === "threads") {
-            setSyncStatus(`Building threads... (${progress.current}/${progress.total})`);
-          }
-        } else {
-          setSyncStatus("Syncing...");
-        }
+        setSyncStates((prev) => {
+          const next = new Map(prev);
+          next.set(accountId, { status: "syncing", progress });
+          return next;
+        });
       } else if (status === "done") {
-        setSyncStatus("Sync complete");
-        setTimeout(() => setSyncStatus(null), 2_000);
+        setSyncStates((prev) => {
+          const next = new Map(prev);
+          next.set(accountId, { status: "done" });
+          return next;
+        });
         window.dispatchEvent(new Event("velo-sync-done"));
         updateBadgeCount();
 
@@ -412,15 +473,28 @@ export default function App() {
             .catch((err) => console.error("Backfill error:", err));
         }
       } else if (status === "error") {
-        setSyncStatus(error ? `Sync failed: ${formatSyncError(error)}` : "Sync failed");
+        setSyncStates((prev) => {
+          const next = new Map(prev);
+          next.set(accountId, { status: "error", error });
+          return next;
+        });
         // Still dispatch sync-done so the UI refreshes with any partially stored data
         window.dispatchEvent(new Event("velo-sync-done"));
-        // Auto-clear the error after 8 seconds
-        setTimeout(() => setSyncStatus(null), 8_000);
       }
     });
     return unsub;
   }, []);
+
+  // Auto-clear the sync bar once nothing is syncing: 2s after success,
+  // 8s after an error (matching the previous behaviour).
+  useEffect(() => {
+    if (syncStates.size === 0) return;
+    const entries = [...syncStates.values()];
+    if (entries.some((e) => e.status === "syncing")) return;
+    const hasError = entries.some((e) => e.status === "error");
+    const timer = setTimeout(() => setSyncStates(new Map()), hasError ? 8_000 : 2_000);
+    return () => clearTimeout(timer);
+  }, [syncStates]);
 
   // Sync theme class to <html> element
   useEffect(() => {
@@ -523,9 +597,23 @@ export default function App() {
     // since we already triggered the new account's sync above.
     const activeIds = mapped.filter((a) => a.isActive).map((a) => a.id);
     startBackgroundSync(activeIds, true);
+    void startIdleWatchers(activeIds);
   }, []);
 
   if (!initialized) {
+    if (initError) {
+      return (
+        <div className="flex h-screen items-center justify-center bg-bg-primary">
+          <div className="flex flex-col items-center gap-3 px-8 text-center">
+            <span className="text-sm font-medium text-danger">{t("Database initialization failed")}</span>
+            <span className="max-w-md text-xs break-all font-mono text-text-tertiary">{initError}</span>
+            <span className="text-xs text-text-secondary">
+              {t("Restart the app and try again. If the problem persists, your database may need repair.")}
+            </span>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary">
         <div className="flex flex-col items-center gap-4">
@@ -533,15 +621,18 @@ export default function App() {
             <div className="absolute inset-0 rounded-full border-2 border-accent/20" />
             <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-accent animate-spin" />
           </div>
-          <span className="text-xs text-text-tertiary animate-pulse">Loading your inbox...</span>
+          <span className="text-xs text-text-tertiary animate-pulse">{t("Loading your inbox...")}</span>
         </div>
       </div>
     );
   }
 
+  const syncDisplay = aggregateSync(syncStates);
+
   return (
     <div className="flex flex-col h-screen overflow-hidden text-text-primary">
       <OfflineBanner />
+      <ImapFetchRangeBanner />
       {/* Animated gradient blobs for glassmorphism effect */}
       <div className="animated-bg" aria-hidden="true">
         <div className="blob" />
@@ -564,15 +655,7 @@ export default function App() {
       </div>
 
       {/* Sync status bar */}
-      {syncStatus && (
-        <div
-          className={`fixed bottom-0 left-0 right-0 glass-panel text-white text-xs px-4 py-1.5 text-center z-40 animate-[slideUp_200ms_ease-out,fadeIn_200ms_ease-out] ${
-            syncStatus.startsWith("Sync failed") ? "bg-danger/90" : "bg-accent/90"
-          }`}
-        >
-          {syncStatus}
-        </div>
-      )}
+      {syncDisplay && <SyncProgressBar status={syncDisplay} />}
 
       {showAddAccount && (
         <AddAccount
@@ -586,6 +669,7 @@ export default function App() {
       </ErrorBoundary>
       <UndoSendToast />
       <UpdateToast />
+      <Toast />
       <ErrorBoundary name="CommandPalette">
         <CommandPalette
           isOpen={showCommandPalette}

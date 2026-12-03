@@ -4,6 +4,7 @@ import { getAllAccounts, getAccount, updateAccountAllTokens } from "../db/accoun
 import { getSetting, getSecureSetting } from "../db/settings";
 import { getCurrentUnixTimestamp } from "@/utils/timestamp";
 import { normalizeEmail } from "@/utils/emailUtils";
+import { t } from "@/i18n";
 
 // In-memory cache of active GmailClient instances per account
 const clients = new Map<string, GmailClient>();
@@ -102,13 +103,16 @@ export async function reauthorizeAccount(
 
   if (normalizeEmail(userInfo.email) !== normalizeEmail(expectedEmail)) {
     throw new Error(
-      `Signed in as ${userInfo.email}, but expected ${expectedEmail}. Please sign in with the correct account.`,
+      t("Signed in as {email}, but expected {expected}. Please sign in with the correct account.", {
+        email: userInfo.email,
+        expected: expectedEmail,
+      }),
     );
   }
 
   if (!tokens.refresh_token) {
     throw new Error(
-      "Google did not return a refresh token. Please revoke app access at https://myaccount.google.com/permissions and try again.",
+      t("Google did not return a refresh token. Please revoke app access at https://myaccount.google.com/permissions and try again."),
     );
   }
 

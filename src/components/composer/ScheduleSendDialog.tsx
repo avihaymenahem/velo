@@ -1,11 +1,12 @@
 import { DateTimePickerDialog } from "@/components/ui/DateTimePickerDialog";
+import { useT, type TFunction } from "@/i18n";
 
 interface ScheduleSendDialogProps {
   onSchedule: (timestamp: number) => void;
   onClose: () => void;
 }
 
-function getSchedulePresets(): { label: string; detail: string; timestamp: number }[] {
+function getSchedulePresets(t: TFunction): { label: string; detail: string; timestamp: number }[] {
   const now = new Date();
   const today = new Date(now);
 
@@ -29,33 +30,34 @@ function getSchedulePresets(): { label: string; detail: string; timestamp: numbe
   return [
     {
       label: "Tomorrow morning",
-      detail: tomorrowMorning.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " 9:00 AM",
+      detail: tomorrowMorning.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " " + t("9:00 AM"),
       timestamp: Math.floor(tomorrowMorning.getTime() / 1000),
     },
     {
       label: "Tomorrow afternoon",
-      detail: tomorrowAfternoon.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " 1:00 PM",
+      detail: tomorrowAfternoon.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " " + t("1:00 PM"),
       timestamp: Math.floor(tomorrowAfternoon.getTime() / 1000),
     },
     {
       label: "Monday morning",
-      detail: monday.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " 9:00 AM",
+      detail: monday.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " " + t("9:00 AM"),
       timestamp: Math.floor(monday.getTime() / 1000),
     },
   ];
 }
 
 export function ScheduleSendDialog({ onSchedule, onClose }: ScheduleSendDialogProps) {
-  const presets = getSchedulePresets();
+  const t = useT();
+  const presets = getSchedulePresets(t);
 
   return (
     <DateTimePickerDialog
       isOpen={true}
       onClose={onClose}
-      title="Schedule send"
-      presets={presets}
+      title={t("Schedule send")}
+      presets={presets.map((preset) => ({ ...preset, label: t(preset.label) }))}
       onSelect={onSchedule}
-      submitLabel="Schedule"
+      submitLabel={t("Schedule")}
       zIndex="z-[60]"
     />
   );

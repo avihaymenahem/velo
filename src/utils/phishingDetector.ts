@@ -11,7 +11,10 @@ export interface TriggeredRule {
   ruleId: string;
   name: string;
   score: number;
+  /** English text with `{var}` placeholder tokens (i18n key). */
   detail: string;
+  /** Values for the `{var}` tokens in `detail`. */
+  detailParams?: Record<string, string | number>;
 }
 
 export interface LinkAnalysis {
@@ -79,7 +82,8 @@ function checkIpAddress(hostname: string): TriggeredRule | null {
       ruleId: "ip-address",
       name: "IP Address URL",
       score: 40,
-      detail: `URL points to raw IP address: ${hostname}`,
+      detail: "URL points to raw IP address: {hostname}",
+      detailParams: { hostname },
     };
   }
   return null;
@@ -93,7 +97,8 @@ function checkHomograph(hostname: string): TriggeredRule | null {
       ruleId: "homograph",
       name: "Homograph/Punycode Domain",
       score: 50,
-      detail: `Domain uses Punycode (internationalized characters): ${hostname}`,
+      detail: "Domain uses Punycode (internationalized characters): {hostname}",
+      detailParams: { hostname },
     };
   }
   return null;
@@ -109,7 +114,8 @@ function checkSuspiciousTld(hostname: string): TriggeredRule | null {
       ruleId: "suspicious-tld",
       name: "Suspicious TLD",
       score: 35,
-      detail: `High-risk top-level domain: ${tld}`,
+      detail: "High-risk top-level domain: {tld}",
+      detailParams: { tld },
     };
   }
   if (SUSPICIOUS_TLDS_TIER2.has(tld)) {
@@ -117,7 +123,8 @@ function checkSuspiciousTld(hostname: string): TriggeredRule | null {
       ruleId: "suspicious-tld",
       name: "Suspicious TLD",
       score: 20,
-      detail: `Medium-risk top-level domain: ${tld}`,
+      detail: "Medium-risk top-level domain: {tld}",
+      detailParams: { tld },
     };
   }
   if (SUSPICIOUS_TLDS_TIER3.has(tld)) {
@@ -125,7 +132,8 @@ function checkSuspiciousTld(hostname: string): TriggeredRule | null {
       ruleId: "suspicious-tld",
       name: "Suspicious TLD",
       score: 10,
-      detail: `Low-risk top-level domain: ${tld}`,
+      detail: "Low-risk top-level domain: {tld}",
+      detailParams: { tld },
     };
   }
   return null;
@@ -181,7 +189,8 @@ function checkDisplayHrefMismatch(url: string, displayText: string): TriggeredRu
       ruleId: "display-mismatch",
       name: "Display vs URL Mismatch",
       score: 60,
-      detail: `Link text shows "${displayDomain}" but points to "${hrefDomain}"`,
+      detail: 'Link text shows "{displayDomain}" but points to "{hrefDomain}"',
+      detailParams: { displayDomain, hrefDomain },
     };
   }
   return null;
@@ -194,7 +203,8 @@ function checkExcessiveSubdomains(hostname: string): TriggeredRule | null {
       ruleId: "excessive-subdomains",
       name: "Excessive Subdomains",
       score: 25,
-      detail: `Hostname has ${dotCount} dots: ${hostname}`,
+      detail: "Hostname has {dotCount} dots: {hostname}",
+      detailParams: { dotCount, hostname },
     };
   }
   return null;
@@ -207,7 +217,8 @@ function checkUrlShortener(hostname: string): TriggeredRule | null {
       ruleId: "url-shortener",
       name: "URL Shortener",
       score: 15,
-      detail: `Link uses URL shortener: ${hostname}`,
+      detail: "Link uses URL shortener: {hostname}",
+      detailParams: { hostname },
     };
   }
   return null;
@@ -221,7 +232,8 @@ function checkSuspiciousPathKeywords(pathname: string, search: string): Triggere
       ruleId: "suspicious-keywords",
       name: "Suspicious Path Keywords",
       score: 15,
-      detail: `Path contains suspicious keywords: ${found.join(", ")}`,
+      detail: "Path contains suspicious keywords: {keywords}",
+      detailParams: { keywords: found.join(", ") },
     };
   }
   return null;
@@ -235,7 +247,8 @@ function checkDangerousProtocol(url: string): TriggeredRule | null {
         ruleId: "dangerous-protocol",
         name: "Dangerous URI Scheme",
         score: 70,
-        detail: `Uses dangerous protocol: ${proto}`,
+        detail: "Uses dangerous protocol: {proto}",
+        detailParams: { proto },
       };
     }
   }
@@ -313,7 +326,8 @@ function checkBrandImpersonation(hostname: string, pathname: string): TriggeredR
           ruleId: "brand-impersonation",
           name: "Brand Impersonation",
           score: 50,
-          detail: `"${brand}" appears in URL but domain is ${registrable}`,
+          detail: '"{brand}" appears in URL but domain is {registrable}',
+          detailParams: { brand, registrable },
         };
       }
     }

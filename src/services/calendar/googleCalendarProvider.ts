@@ -37,6 +37,11 @@ interface GoogleCalendarEvent {
   htmlLink?: string;
   iCalUID?: string;
   etag?: string;
+  recurrence?: string[];
+  reminders?: {
+    useDefault?: boolean;
+    overrides?: { method: string; minutes: number }[];
+  };
 }
 
 interface GoogleEventListResponse {
@@ -69,18 +74,28 @@ export class GoogleCalendarProvider implements CalendarProvider {
 
   async fetchEvents(calendarRemoteId: string, timeMin: string, timeMax: string): Promise<CalendarEventData[]> {
     const client = await this.getClient();
-    const params = new URLSearchParams({
-      timeMin,
-      timeMax,
-      singleEvents: "true",
-      orderBy: "startTime",
-      maxResults: "250",
-    });
 
     const encodedId = encodeURIComponent(calendarRemoteId);
-    const url = `${CALENDAR_API_BASE}/calendars/${encodedId}/events?${params}`;
-    const response = await client.request<GoogleEventListResponse>(url);
-    return (response.items ?? []).map(mapGoogleEvent);
+    const items: GoogleCalendarEvent[] = [];
+    let pageToken: string | undefined;
+
+    do {
+      const params = new URLSearchParams({
+        timeMin,
+        timeMax,
+        singleEvents: "true",
+        orderBy: "startTime",
+        maxResults: "250",
+      });
+      if (pageToken) params.set("pageToken", pageToken);
+
+      const url = `${CALENDAR_API_BASE}/calendars/${encodedId}/events?${params}`;
+      const response = await client.request<GoogleEventListResponse>(url);
+      items.push(...(response.items ?? []));
+      pageToken = response.nextPageToken;
+    } while (pageToken);
+
+    return items.map(mapGoogleEvent);
   }
 
   async createEvent(calendarRemoteId: string, event: CreateEventInput): Promise<CalendarEventData> {
@@ -105,6 +120,17 @@ export class GoogleCalendarProvider implements CalendarProvider {
 
     if (event.attendees) {
       body.attendees = event.attendees;
+    }
+
+    if (event.recurrence) {
+      body.recurrence = [`RRULE:${event.recurrence}`];
+    }
+
+    if (event.reminderMinutes !== undefined && event.reminderMinutes > 0) {
+      body.reminders = {
+        useDefault: false,
+        overrides: [{ method: "popup", minutes: event.reminderMinutes }],
+      };
     }
 
     const created = await client.request<GoogleCalendarEvent>(url, {
@@ -136,6 +162,19 @@ export class GoogleCalendarProvider implements CalendarProvider {
       }
     }
 
+    if (event.recurrence !== undefined) {
+      // Empty string clears recurrence; otherwise send the RRULE body
+      body.recurrence = event.recurrence ? [`RRULE:${event.recurrence}`] : [];
+    }
+
+    if (event.reminderMinutes !== undefined) {
+      // 0 restores the calendar's default reminders; otherwise set a popup override
+      body.reminders =
+        event.reminderMinutes > 0
+          ? { useDefault: false, overrides: [{ method: "popup", minutes: event.reminderMinutes }] }
+          : { useDefault: true };
+    }
+
     const updated = await client.request<GoogleCalendarEvent>(url, {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -149,6 +188,22 @@ export class GoogleCalendarProvider implements CalendarProvider {
     const encodedEventId = encodeURIComponent(remoteEventId);
     const url = `${CALENDAR_API_BASE}/calendars/${encodedCalId}/events/${encodedEventId}`;
     await client.request(url, { method: "DELETE" });
+  }
+
+  /**
+   * Delete the calendar itself. Google refuses to delete a calendar the user
+   * does not own; for those, unsubscribing from the calendar list entry is the
+   * equivalent of removing it, so fall back to that.
+   */
+  async deleteCalendar(calendarRemoteId: string): Promise<void> {
+    const client = await this.getClient();
+    const encodedId = encodeURIComponent(calendarRemoteId);
+    try {
+      await client.request(`${CALENDAR_API_BASE}/calendars/${encodedId}`, { method: "DELETE" });
+    } catch (err) {
+      console.warn("[googleCalendarProvider] calendar delete failed, trying to unsubscribe:", err);
+      await client.request(`${CALENDAR_API_BASE}/users/me/calendarList/${encodedId}`, { method: "DELETE" });
+    }
   }
 
   async syncEvents(calendarRemoteId: string, syncToken?: string): Promise<CalendarSyncResult> {
@@ -225,9 +280,13 @@ function mapGoogleEvent(event: GoogleCalendarEvent): CalendarEventData {
   const startTime = event.start.dateTime
     ? Math.floor(new Date(event.start.dateTime).getTime() / 1000)
     : Math.floor(new Date(event.start.date + "T00:00:00").getTime() / 1000);
-  const endTime = event.end.dateTime
+  // Google's all-day `end.date` is exclusive — the same convention as this
+  // app's `end_time` (local midnight after the last day). A zero-length range
+  // is read as one day so it cannot vanish from the grid.
+  const rawEndTime = event.end.dateTime
     ? Math.floor(new Date(event.end.dateTime).getTime() / 1000)
-    : Math.floor(new Date(event.end.date + "T23:59:59").getTime() / 1000);
+    : Math.floor(new Date(event.end.date + "T00:00:00").getTime() / 1000);
+  const endTime = isAllDay && rawEndTime <= startTime ? startTime + 86400 : rawEndTime;
 
   return {
     remoteEventId: event.id,
@@ -244,5 +303,7 @@ function mapGoogleEvent(event: GoogleCalendarEvent): CalendarEventData {
     attendeesJson: event.attendees ? JSON.stringify(event.attendees) : null,
     htmlLink: event.htmlLink ?? null,
     icalData: null,
+    rrule: event.recurrence?.[0]?.replace(/^RRULE:/i, "") ?? null,
+    reminderMinutes: event.reminders?.overrides?.[0]?.minutes ?? null,
   };
 }

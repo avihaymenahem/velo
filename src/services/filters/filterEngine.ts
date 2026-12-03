@@ -1,7 +1,10 @@
 import type { FilterCriteria, FilterActions } from "../db/filters";
-import { getEnabledFiltersForAccount } from "../db/filters";
 import type { ParsedMessage } from "../gmail/messageParser";
 import { addThreadLabel, removeThreadLabel, markThreadRead, starThread } from "../emailActions";
+import { getRules } from "../db/rules";
+import { evaluateUnifiedRules } from "../rules/engine";
+import type { RuleAction } from "../rules/types";
+import type { ClassifyInput } from "../classifier/types";
 
 /**
  * Check if a parsed message matches the given filter criteria.
@@ -78,47 +81,84 @@ export function computeFilterActions(actions: FilterActions): FilterResult {
 }
 
 /**
- * Apply all enabled filters to a set of new messages for the given account.
- * Modifies threads via the Gmail API and updates local DB.
+ * Translate a list of unified RuleActions into additive filter results.
+ */
+function actionsToFilterResult(actions: RuleAction[]): FilterResult {
+  const addLabelIds: string[] = [];
+  const removeLabelIds: string[] = [];
+  let markRead = false;
+  let star = false;
+
+  for (const action of actions) {
+    switch (action.type) {
+      case "label":
+        if (action.remove) removeLabelIds.push(action.labelId);
+        else addLabelIds.push(action.labelId);
+        break;
+      case "archive":
+        removeLabelIds.push("INBOX");
+        break;
+      case "trash":
+        addLabelIds.push("TRASH");
+        removeLabelIds.push("INBOX");
+        break;
+      case "star":
+        addLabelIds.push("STARRED");
+        star = true;
+        break;
+      case "markRead":
+        markRead = true;
+        break;
+      // setCategory / notify / smartLabel are handled elsewhere
+      default:
+        break;
+    }
+  }
+
+  return { addLabelIds, removeLabelIds, markRead, star };
+}
+
+/**
+ * Apply all enabled filter rules to a set of new messages for the given account.
+ * Reads filter-origin rules from the unified `rules` table and evaluates them with
+ * the shared rule engine, then modifies threads via the provider and local DB.
  */
 export async function applyFiltersToMessages(
   accountId: string,
   messages: ParsedMessage[],
 ): Promise<void> {
-  const filters = await getEnabledFiltersForAccount(accountId);
-  if (filters.length === 0) return;
-
-  // Pre-parse filter JSON once (not per-message) to avoid O(M×F) parse operations
-  const parsedFilters = filters.flatMap((filter) => {
-    try {
-      return [{
-        criteria: JSON.parse(filter.criteria_json) as FilterCriteria,
-        actions: JSON.parse(filter.actions_json) as FilterActions,
-      }];
-    } catch {
-      return [];
-    }
-  });
-  if (parsedFilters.length === 0) return;
+  const allRules = await getRules(accountId);
+  const filterRules = allRules.filter((rule) => (rule.origin === "filter" || rule.origin === "user") && rule.enabled);
+  if (filterRules.length === 0) return;
 
   // Group actions by threadId so we can batch modifications
   const threadActions = new Map<string, FilterResult>();
 
   for (const msg of messages) {
-    for (const { criteria, actions } of parsedFilters) {
-      if (messageMatchesFilter(msg, criteria)) {
-        const result = computeFilterActions(actions);
-        const existing = threadActions.get(msg.threadId);
-        if (existing) {
-          // Merge results
-          existing.addLabelIds.push(...result.addLabelIds);
-          existing.removeLabelIds.push(...result.removeLabelIds);
-          existing.markRead = existing.markRead || result.markRead;
-          existing.star = existing.star || result.star;
-        } else {
-          threadActions.set(msg.threadId, result);
-        }
-      }
+    const input: ClassifyInput = {
+      threadId: msg.threadId,
+      labelIds: [],
+      fromAddress: msg.fromAddress ?? null,
+      listUnsubscribe: null,
+      subject: msg.subject ?? undefined,
+      snippet: msg.bodyText ?? undefined,
+      to: msg.toAddresses ?? null,
+      body: `${msg.bodyText ?? ""} ${msg.bodyHtml ?? ""}`,
+      hasAttachment: Boolean(msg.hasAttachments),
+    };
+
+    const { actions } = evaluateUnifiedRules(filterRules, input);
+    if (actions.length === 0) continue;
+
+    const result = actionsToFilterResult(actions);
+    const existing = threadActions.get(msg.threadId);
+    if (existing) {
+      existing.addLabelIds.push(...result.addLabelIds);
+      existing.removeLabelIds.push(...result.removeLabelIds);
+      existing.markRead = existing.markRead || result.markRead;
+      existing.star = existing.star || result.star;
+    } else {
+      threadActions.set(msg.threadId, result);
     }
   }
 

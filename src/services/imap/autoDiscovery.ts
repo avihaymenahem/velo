@@ -21,7 +21,118 @@ interface WellKnownProvider {
   acceptInvalidCerts?: boolean;
 }
 
+/**
+ * Quick-pick preset for the add-account wizard. Covers providers commonly
+ * used with custom domains (e.g. NetEase/Tencent/Alibaba enterprise mail),
+ * where domain-based auto-discovery cannot match.
+ */
+export interface ProviderPreset {
+  id: string;
+  /** i18n label (English source text) */
+  label: string;
+  /** Email domains this preset auto-applies to (empty = manual pick only) */
+  domains: string[];
+  settings: ServerSettings;
+  /** Provider requires a webmail-generated client authorization code instead of the login password */
+  requiresAuthCode: boolean;
+  /** English-source i18n text: where to generate the authorization code */
+  authCodeHint?: string;
+  /** Webmail URL to open when generating the authorization code */
+  authCodeUrl?: string;
+}
+
+export const providerPresets: ProviderPreset[] = [
+  {
+    id: "netease-enterprise",
+    label: "163 Enterprise Mail",
+    domains: ["qiye.163.com"],
+    settings: {
+      imapHost: "imaphz.qiye.163.com",
+      imapPort: 993,
+      imapSecurity: "ssl",
+      smtpHost: "smtphz.qiye.163.com",
+      smtpPort: 465,
+      smtpSecurity: "ssl",
+    },
+    requiresAuthCode: true,
+    authCodeHint:
+      "Log in at qiye.163.com, open Settings → Account & Security → Client Settings, and generate a client authorization code.",
+    authCodeUrl: "https://qiye.163.com/",
+  },
+  {
+    id: "netease-personal",
+    label: "163 / 126 Mail",
+    domains: ["163.com", "126.com", "yeah.net"],
+    settings: {
+      imapHost: "imap.163.com",
+      imapPort: 993,
+      imapSecurity: "ssl",
+      smtpHost: "smtp.163.com",
+      smtpPort: 465,
+      smtpSecurity: "ssl",
+    },
+    requiresAuthCode: true,
+    authCodeHint:
+      "Log in at mail.163.com, open Settings → POP3/SMTP/IMAP, enable the service, and generate an authorization code.",
+    authCodeUrl: "https://mail.163.com/",
+  },
+  {
+    id: "qq",
+    label: "QQ Mail",
+    domains: ["qq.com", "foxmail.com"],
+    settings: {
+      imapHost: "imap.qq.com",
+      imapPort: 993,
+      imapSecurity: "ssl",
+      smtpHost: "smtp.qq.com",
+      smtpPort: 465,
+      smtpSecurity: "ssl",
+    },
+    requiresAuthCode: true,
+    authCodeHint:
+      "Log in at mail.qq.com, open Settings → Account → POP3/IMAP/SMTP, and generate an authorization code.",
+    authCodeUrl: "https://mail.qq.com/",
+  },
+  {
+    id: "tencent-exmail",
+    label: "Tencent Enterprise Mail",
+    domains: [],
+    settings: {
+      imapHost: "imap.exmail.qq.com",
+      imapPort: 993,
+      imapSecurity: "ssl",
+      smtpHost: "smtp.exmail.qq.com",
+      smtpPort: 465,
+      smtpSecurity: "ssl",
+    },
+    requiresAuthCode: false,
+  },
+  {
+    id: "aliyun-mail",
+    label: "Alibaba Enterprise Mail",
+    domains: [],
+    settings: {
+      imapHost: "imap.mxhichina.com",
+      imapPort: 993,
+      imapSecurity: "ssl",
+      smtpHost: "smtp.mxhichina.com",
+      smtpPort: 465,
+      smtpSecurity: "ssl",
+    },
+    requiresAuthCode: false,
+  },
+];
+
 const wellKnownProviders: WellKnownProvider[] = [
+  // NetEase / QQ entries are derived from the wizard presets so the two
+  // lists stay in sync.
+  ...providerPresets
+    .filter((preset) => preset.domains.length > 0)
+    .map<WellKnownProvider>((preset) => ({
+      domains: preset.domains,
+      settings: preset.settings,
+      authMethods: ["password"],
+    })),
   {
     domains: [
       "outlook.com",
@@ -194,6 +305,16 @@ export function findWellKnownProvider(
 }
 
 /**
+ * Match an email address to a quick-pick provider preset by domain.
+ * Returns null when the domain matches no preset (e.g. custom company domains).
+ */
+export function findProviderPresetByEmail(email: string): ProviderPreset | null {
+  const domain = extractDomain(email);
+  if (!domain) return null;
+  return providerPresets.find((p) => p.domains.includes(domain)) ?? null;
+}
+
+/**
  * Generate default server settings based on the domain using common patterns.
  */
 export function guessServerSettings(domain: string): ServerSettings {
@@ -223,6 +344,24 @@ export function discoverSettings(email: string): WellKnownProviderResult | null 
     settings: guessServerSettings(domain),
     authMethods: ["password"],
   };
+}
+
+/**
+ * NetEase limits third-party clients to fetching mail from the last 30 days
+ * by default; users must change the fetch range in the webmail settings.
+ * Detects both current (imaphz.qiye.163.com) and legacy (imap.qiye.163.com)
+ * server addresses, the overseas line, and personal/free mailboxes.
+ */
+export function isNetEaseImapHost(host: string): boolean {
+  const lower = host.trim().toLowerCase();
+  return (
+    lower === "imap.163.com" ||
+    lower === "imap.126.com" ||
+    lower === "imap.yeah.net" ||
+    lower === "imap.ym.163.com" ||
+    lower === "qiye.163.com" ||
+    lower.endsWith(".qiye.163.com")
+  );
 }
 
 /**

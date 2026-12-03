@@ -638,7 +638,7 @@ describe('buildThreads', () => {
     expect(deltaThreads[0].threadId).toBe(generateThreadId('a@host'));
   });
 
-  it('does not merge subjects that differ only by list prefix', () => {
+  it('does not merge same-subject messages without a reply prefix', () => {
     const messages: ThreadableMessage[] = [
       {
         id: 'local-a',
@@ -659,9 +659,9 @@ describe('buildThreads', () => {
     ];
 
     const threads = buildThreads(messages);
-    // Both normalize to "Topic", so they should merge
-    expect(threads).toHaveLength(1);
-    expect(threads[0].messageIds).toHaveLength(2);
+    // Both normalize to "Topic" but neither carries a reply prefix, so these
+    // are unrelated messages (e.g. recurring alerts) and must stay separate.
+    expect(threads).toHaveLength(2);
   });
 });
 

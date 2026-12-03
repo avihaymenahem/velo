@@ -58,6 +58,19 @@ describe("threadStore", () => {
     expect(useThreadStore.getState().threads).toHaveLength(2);
   });
 
+  it("should cache a thread into the map without changing the list", () => {
+    useThreadStore.getState().setThreads([mockThread]);
+    expect(useThreadStore.getState().threadMap.has("thread-2")).toBe(false);
+
+    useThreadStore.getState().cacheThread(mockThread2);
+
+    const state = useThreadStore.getState();
+    // Lookup map now includes the cached thread…
+    expect(state.threadMap.get("thread-2")).toEqual(mockThread2);
+    // …but the rendered list is untouched.
+    expect(state.threads.map((t) => t.id)).toEqual(["thread-1"]);
+  });
+
   it("should select a thread", () => {
     useThreadStore.getState().setThreads([mockThread]);
     useThreadStore.getState().selectThread("thread-1");

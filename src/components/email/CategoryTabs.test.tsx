@@ -92,4 +92,29 @@ describe("CategoryTabs", () => {
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.queryByText("0")).not.toBeInTheDocument();
   });
+
+  it("shows AI marker when aiGenerated is true", () => {
+    render(
+      <CategoryTabs
+        activeCategory="Primary"
+        onCategoryChange={onCategoryChange}
+        aiGenerated
+      />,
+    );
+
+    expect(screen.getByTitle("AI-sorted categories")).toBeInTheDocument();
+    expect(screen.getByText("AI")).toBeInTheDocument();
+  });
+
+  it("does not show AI marker by default", () => {
+    render(
+      <CategoryTabs
+        activeCategory="Primary"
+        onCategoryChange={onCategoryChange}
+      />,
+    );
+
+    expect(screen.queryByTitle("AI-sorted categories")).not.toBeInTheDocument();
+    expect(screen.queryByText("AI")).not.toBeInTheDocument();
+  });
 });

@@ -7,6 +7,7 @@ import { Trash2, Pencil, Code } from "lucide-react";
 import { TextField } from "@/components/ui/TextField";
 import { EditorToolbar } from "@/components/composer/EditorToolbar";
 import { useAccountStore } from "@/stores/accountStore";
+import { useT } from "@/i18n";
 import {
   getSignaturesForAccount,
   insertSignature,
@@ -17,6 +18,7 @@ import {
 
 export function SignatureEditor() {
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const t = useT();
   const [signatures, setSignatures] = useState<DbSignature[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -29,7 +31,7 @@ export function SignatureEditor() {
     extensions: [
       StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
       Image.configure({ inline: true, allowBase64: true }),
-      Placeholder.configure({ placeholder: "Write your signature..." }),
+      Placeholder.configure({ placeholder: t("Write your signature...") }),
     ],
     content: "",
     editorProps: {
@@ -118,7 +120,7 @@ export function SignatureEditor() {
               {sig.name}
               {sig.is_default === 1 && (
                 <span className="text-[0.625rem] bg-accent/10 text-accent px-1.5 py-0.5 rounded">
-                  Default
+                  {t("Default")}
                 </span>
               )}
             </div>
@@ -146,12 +148,12 @@ export function SignatureEditor() {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Signature name"
+            placeholder={t("Signature name")}
           />
           <div className="border border-border-primary rounded overflow-hidden bg-bg-tertiary">
             <div className="flex items-center justify-between">
               {isHtmlMode ? (
-                <span className="px-2 py-1 text-xs text-text-secondary">HTML source</span>
+                <span className="px-2 py-1 text-xs text-text-secondary">{t("HTML source")}</span>
               ) : (
                 <EditorToolbar editor={editor} />
               )}
@@ -159,7 +161,7 @@ export function SignatureEditor() {
                 type="button"
                 onClick={toggleHtmlMode}
                 className={`p-1.5 mr-1 rounded transition-colors ${isHtmlMode ? "text-accent bg-accent/10" : "text-text-tertiary hover:text-text-primary"}`}
-                title={isHtmlMode ? "Switch to visual editor" : "Edit HTML source"}
+                title={isHtmlMode ? t("Switch to visual editor") : t("Edit HTML source")}
               >
                 <Code size={14} />
               </button>
@@ -183,7 +185,7 @@ export function SignatureEditor() {
                 onChange={(e) => setIsDefault(e.target.checked)}
                 className="rounded"
               />
-              Set as default
+              {t("Set as default")}
             </label>
           </div>
           <div className="flex items-center gap-2">
@@ -192,13 +194,13 @@ export function SignatureEditor() {
               disabled={!name.trim()}
               className="px-3 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50"
             >
-              {editingId ? "Update" : "Save"}
+              {editingId ? t("Update") : t("Save")}
             </button>
             <button
               onClick={resetForm}
               className="px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary rounded-md transition-colors"
             >
-              Cancel
+              {t("Cancel")}
             </button>
           </div>
         </div>
@@ -207,7 +209,7 @@ export function SignatureEditor() {
           onClick={() => setShowForm(true)}
           className="text-xs text-accent hover:text-accent-hover"
         >
-          + Add signature
+          {t("+ Add signature")}
         </button>
       )}
     </div>

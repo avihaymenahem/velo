@@ -1,13 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams } from "@tanstack/react-router";
 import { useUIStore } from "@/stores/uiStore";
+import { useI18nStore, useT, changeLanguage, LANGUAGES } from "@/i18n";
 import { navigateToLabel, navigateToSettings } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSetting, setSetting, getSecureSetting, setSecureSetting } from "@/services/db/settings";
 import { PROVIDER_MODELS } from "@/services/ai/types";
-import { deleteAccount } from "@/services/db/accounts";
-import { removeClient, reauthorizeAccount } from "@/services/gmail/tokenManager";
-import { triggerSync, forceFullSync, resyncAccount } from "@/services/gmail/syncManager";
+import { getAllAccounts } from "@/services/db/accounts";
+import { triggerSync, forceFullSync } from "@/services/gmail/syncManager";
 import {
   registerComposeShortcut,
   getCurrentShortcut,
@@ -27,6 +27,7 @@ import {
   Check,
   Mail,
   Info,
+  Layers,
   ExternalLink,
   Github,
   Scale,
@@ -46,22 +47,24 @@ import { SubscriptionManager } from "./SubscriptionManager";
 import { SmartFolderEditor } from "./SmartFolderEditor";
 import { QuickStepEditor } from "./QuickStepEditor";
 import { SmartLabelEditor } from "./SmartLabelEditor";
+import { PriorityGraphEditor } from "./PriorityGraphEditor";
+import { getRuleGraph } from "@/services/db/priorityGraph";
+import { applyRuleGraphToInbox } from "@/services/priority/graphTestRun";
+import { AiPrivacySettings } from "./AiPrivacySettings";
+import { CategoryManager } from "./CategoryManager";
+import { UnifiedRulesManager } from "./UnifiedRulesManager";
+import { Workflow } from "lucide-react";
 import { SHORTCUTS, getDefaultKeyMap } from "@/constants/shortcuts";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { COLOR_THEMES } from "@/constants/themes";
-import {
-  getAliasesForAccount,
-  setDefaultAlias,
-  mapDbAlias,
-  type SendAsAlias,
-} from "@/services/db/sendAsAliases";
+import { AccountsSettingsSection } from "./accounts/AccountsSettingsSection";
 import { ALL_NAV_ITEMS } from "@/components/layout/Sidebar";
 import type { SidebarNavItem } from "@/stores/uiStore";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
 import appIcon from "@/assets/icon.png";
 
-type SettingsTab = "general" | "notifications" | "composing" | "mail-rules" | "people" | "accounts" | "shortcuts" | "ai" | "about";
+type SettingsTab = "general" | "notifications" | "composing" | "mail-rules" | "people" | "accounts" | "shortcuts" | "ai" | "categories" | "automation" | "about";
 
 const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "general", label: "General", icon: Settings },
@@ -72,12 +75,16 @@ const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "accounts", label: "Accounts", icon: UserCircle },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
   { id: "ai", label: "AI", icon: Sparkles },
+  { id: "categories", label: "Categories", icon: Layers },
+  { id: "automation", label: "Automation", icon: Workflow },
   { id: "about", label: "About", icon: Info },
 ];
 
 export function SettingsPage() {
   const theme = useUIStore((s) => s.theme);
   const setTheme = useUIStore((s) => s.setTheme);
+  const t = useT();
+  const language = useI18nStore((s) => s.language);
   const readingPanePosition = useUIStore((s) => s.readingPanePosition);
   const setReadingPanePosition = useUIStore((s) => s.setReadingPanePosition);
   const emailDensity = useUIStore((s) => s.emailDensity);
@@ -97,7 +104,9 @@ export function SettingsPage() {
   const reduceMotion = useUIStore((s) => s.reduceMotion);
   const setReduceMotion = useUIStore((s) => s.setReduceMotion);
   const accounts = useAccountStore((s) => s.accounts);
-  const removeAccountFromStore = useAccountStore((s) => s.removeAccount);
+  const setAccounts = useAccountStore((s) => s.setAccounts);
+  const isImapActiveAccount =
+    accounts.find((a) => a.isActive)?.provider === "imap";
   const { tab } = useParams({ strict: false }) as { tab?: string };
   const activeTab = (tab && tabs.some((t) => t.id === tab) ? tab : "general") as SettingsTab;
   const setActiveTab = (t: SettingsTab) => navigateToSettings(t);
@@ -107,16 +116,26 @@ export function SettingsPage() {
   const [clientSecret, setClientSecret] = useState("");
   const [apiSettingsSaved, setApiSettingsSaved] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [syncPeriodDays, setSyncPeriodDays] = useState("365");
+  const [syncPeriodDays, setSyncPeriodDays] = useState("90");
+  const [imapLazySync, setImapLazySync] = useState(true);
   const [blockRemoteImages, setBlockRemoteImages] = useState(true);
   const [phishingDetectionEnabled, setPhishingDetectionEnabled] = useState(true);
   const [phishingSensitivity, setPhishingSensitivity] = useState<"low" | "default" | "high">("default");
   const [autostartEnabled, setAutostartEnabled] = useState(false);
-  const [aiProvider, setAiProvider] = useState<"claude" | "openai" | "gemini" | "ollama" | "copilot">("claude");
+  const [showRuleGraph, setShowRuleGraph] = useState(false);
+  const [ruleGraphApplying, setRuleGraphApplying] = useState(false);
+  const [ruleGraphMessage, setRuleGraphMessage] = useState<string | null>(null);
+  const [aiProvider, setAiProvider] = useState<"claude" | "openai" | "gemini" | "ollama" | "copilot" | "custom">("claude");
   const [claudeApiKey, setClaudeApiKey] = useState("");
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [copilotApiKey, setCopilotApiKey] = useState("");
+  const [customBaseUrl, setCustomBaseUrl] = useState("");
+  const [customApiKey, setCustomApiKey] = useState("");
+  const [customModel, setCustomModel] = useState("");
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelListError, setModelListError] = useState(false);
   const [ollamaServerUrl, setOllamaServerUrl] = useState("http://localhost:11434");
   const [ollamaModel, setOllamaModel] = useState("llama3.2");
   const [claudeModel, setClaudeModel] = useState("claude-haiku-4-5-20251001");
@@ -125,24 +144,123 @@ export function SettingsPage() {
   const [copilotModel, setCopilotModel] = useState("openai/gpt-4o-mini");
   const [aiEnabled, setAiEnabled] = useState(true);
   const [aiAutoCategorize, setAiAutoCategorize] = useState(true);
+  const [aiAutoPrioritize, setAiAutoPrioritize] = useState(true);
+  const [aiAutoFile, setAiAutoFile] = useState(false);
   const [aiAutoSummarize, setAiAutoSummarize] = useState(true);
   const [aiKeySaved, setAiKeySaved] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<"success" | "fail" | null>(null);
   const [aiAutoDraftEnabled, setAiAutoDraftEnabled] = useState(true);
   const [aiWritingStyleEnabled, setAiWritingStyleEnabled] = useState(true);
+  const [jetEnabled, setJetEnabled] = useState(false);
+  const [jetBaseUrl, setJetBaseUrl] = useState("http://127.0.0.1:10000");
+  const [jetModel, setJetModel] = useState("jet-0.6b");
+  const [jetApiKey, setJetApiKey] = useState("");
+  const [jetKeySaved, setJetKeySaved] = useState(false);
+  const [jetTesting, setJetTesting] = useState(false);
+  const [jetTestResult, setJetTestResult] = useState<"success" | "fail" | null>(null);
+  const [jetCategoryConfidence, setJetCategoryConfidence] = useState("0.50");
+  const [jetPriorityConfidence, setJetPriorityConfidence] = useState("0.45");
+  const [jetSmartLabelThreshold, setJetSmartLabelThreshold] = useState("0.50");
+  const [jetNotifyConfidence, setJetNotifyConfidence] = useState("0.50");
   const [styleAnalyzing, setStyleAnalyzing] = useState(false);
   const [styleAnalyzeDone, setStyleAnalyzeDone] = useState(false);
   const [cacheMaxMb, setCacheMaxMb] = useState("500");
   const [cacheSizeMb, setCacheSizeMb] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
-  const [reauthStatus, setReauthStatus] = useState<Record<string, "idle" | "authorizing" | "done" | "error">>({});
-  const [resyncStatus, setResyncStatus] = useState<Record<string, "idle" | "syncing" | "done" | "error">>({});
-  const [autoArchiveCategories, setAutoArchiveCategories] = useState<Set<string>>(() => new Set());
+  const [proxyMode, setProxyMode] = useState<"auto" | "off" | "custom">("auto");
+  const [proxyUrl, setProxyUrl] = useState("");
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; latencyMs?: number; error?: string } | null>(null);
   const [smartNotifications, setSmartNotifications] = useState(true);
+  const [smartNotifyUseJet, setSmartNotifyUseJet] = useState(true);
   const [notifyCategories, setNotifyCategories] = useState<Set<string>>(() => new Set(["Primary"]));
   const [vipSenders, setVipSenders] = useState<{ email_address: string; display_name: string | null }[]>([]);
   const [newVipEmail, setNewVipEmail] = useState("");
+
+  // Fetch the model catalog from a custom OpenAI-compatible endpoint's /models
+  // route (e.g. the magpie gateway at 127.0.0.1:3425).
+  const fetchModelList = async (url: string, key: string) => {
+    setFetchingModels(true);
+    setModelListError(false);
+    try {
+      const { listCustomModels } = await import("@/services/ai/providers/customProvider");
+      const models = await listCustomModels(url, key);
+      setCustomModels(models);
+    } catch (err) {
+      console.error("Failed to fetch model list:", err);
+      setCustomModels([]);
+      setModelListError(true);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  // Persist the custom OpenAI-compatible provider config right away. Saving only
+  // on the 保存 button meant a picked model chip (or edited field) was lost on a
+  // webview reload / app restart, which looked like the setting "reverting" to
+  // whatever had been saved last time.
+  const persistCustomConfig = useCallback(
+    async (overrides?: { baseUrl?: string; model?: string; apiKey?: string }) => {
+      const baseUrl = (overrides?.baseUrl ?? customBaseUrl).trim();
+      const model = (overrides?.model ?? customModel).trim();
+      const apiKey = (overrides?.apiKey ?? customApiKey).trim();
+      if (baseUrl) await setSetting("custom_base_url", baseUrl);
+      if (model) await setSetting("custom_model", model);
+      if (apiKey) await setSecureSetting("custom_api_key", apiKey);
+      const { clearProviderClients } = await import("@/services/ai/providerManager");
+      clearProviderClients();
+      setAiTestResult(null);
+      setAiKeySaved(true);
+      setTimeout(() => setAiKeySaved(false), 2000);
+    },
+    [customBaseUrl, customModel, customApiKey],
+  );
+
+  // Test the values currently in the form (not the last saved ones). The shared
+  // testConnection() helper reads the DB, so testing right after editing a model
+  // used to exercise the previous config and look like the edit had no effect.
+  const testCustomConnection = useCallback(async () => {
+    setAiTesting(true);
+    setAiTestResult(null);
+    try {
+      const { createCustomProvider } = await import("@/services/ai/providers/customProvider");
+      const client = createCustomProvider(customBaseUrl.trim(), customApiKey.trim(), customModel.trim());
+      setAiTestResult((await client.testConnection()) ? "success" : "fail");
+    } catch {
+      setAiTestResult("fail");
+    } finally {
+      setAiTesting(false);
+    }
+  }, [customBaseUrl, customApiKey, customModel]);
+
+  // Global proxy for AI provider requests and update checks (mail traffic
+  // is never proxied). Mode/url changes invalidate the proxyManager cache so
+  // the next request picks up the new setting without an app restart.
+  const handleProxyModeChange = async (mode: "auto" | "off" | "custom") => {
+    if (mode === proxyMode) return;
+    setProxyMode(mode);
+    setProxyTestResult(null);
+    await setSetting("proxy_mode", mode);
+    const { clearProxyConfigCache } = await import("@/services/network/proxyManager");
+    clearProxyConfigCache();
+  };
+
+  const handleProxyTest = async () => {
+    setProxyTesting(true);
+    setProxyTestResult(null);
+    try {
+      if (proxyMode === "custom") {
+        await setSetting("proxy_url", proxyUrl.trim());
+      }
+      const { testProxy, clearProxyConfigCache } = await import("@/services/network/proxyManager");
+      clearProxyConfigCache();
+      setProxyTestResult(await testProxy());
+    } finally {
+      setProxyTesting(false);
+    }
+  };
+
 
   // Load settings from DB
   useEffect(() => {
@@ -162,7 +280,9 @@ export function SettingsPage() {
       const phishingSens = await getSetting("phishing_sensitivity");
       if (phishingSens === "low" || phishingSens === "high") setPhishingSensitivity(phishingSens);
       const syncDays = await getSetting("sync_period_days");
-      setSyncPeriodDays(syncDays ?? "365");
+      setSyncPeriodDays(syncDays ?? "90");
+      const lazySync = await getSetting("imap_lazy_sync");
+      setImapLazySync(lazySync !== "false");
 
       // Load autostart state
       try {
@@ -174,7 +294,13 @@ export function SettingsPage() {
 
       // Load AI settings
       const provider = await getSetting("ai_provider");
-      if (provider === "openai" || provider === "gemini" || provider === "ollama" || provider === "copilot") setAiProvider(provider);
+      if (provider === "openai" || provider === "gemini" || provider === "ollama" || provider === "copilot" || provider === "custom") setAiProvider(provider);
+      const customUrlVal = await getSetting("custom_base_url");
+      if (customUrlVal) setCustomBaseUrl(customUrlVal);
+      const customModelVal = await getSetting("custom_model");
+      if (customModelVal) setCustomModel(customModelVal);
+      const customKeyVal = await getSecureSetting("custom_api_key");
+      setCustomApiKey(customKeyVal ?? "");
       const ollamaUrl = await getSetting("ollama_server_url");
       if (ollamaUrl) setOllamaServerUrl(ollamaUrl);
       const ollamaModelVal = await getSetting("ollama_model");
@@ -199,6 +325,10 @@ export function SettingsPage() {
       setAiEnabled(aiEn !== "false");
       const aiCat = await getSetting("ai_auto_categorize");
       setAiAutoCategorize(aiCat !== "false");
+      const aiPrio = await getSetting("ai_auto_prioritize");
+      setAiAutoPrioritize(aiPrio !== "false");
+      const aiFile = await getSetting("ai_auto_file");
+      setAiAutoFile(aiFile === "true");
       const aiSum = await getSetting("ai_auto_summarize");
       setAiAutoSummarize(aiSum !== "false");
       const aiDraft = await getSetting("ai_auto_draft_enabled");
@@ -206,15 +336,28 @@ export function SettingsPage() {
       const aiStyle = await getSetting("ai_writing_style_enabled");
       setAiWritingStyleEnabled(aiStyle !== "false");
 
-      // Load auto-archive categories
-      const autoArchive = await getSetting("auto_archive_categories");
-      if (autoArchive) {
-        setAutoArchiveCategories(new Set(autoArchive.split(",").map((s) => s.trim()).filter(Boolean)));
-      }
+      // Load local decision model (Jet) settings
+      const decisionProvider = await getSetting("ai_decision_provider");
+      setJetEnabled(decisionProvider === "jet");
+      const jetUrlVal = await getSetting("jet_base_url");
+      if (jetUrlVal) setJetBaseUrl(jetUrlVal);
+      const jetModelVal = await getSetting("jet_model");
+      if (jetModelVal) setJetModel(jetModelVal);
+      setJetApiKey((await getSecureSetting("jet_api_key")) ?? "");
+      const jetCatVal = await getSetting("jet_category_confidence");
+      if (jetCatVal) setJetCategoryConfidence(jetCatVal);
+      const jetPriVal = await getSetting("jet_priority_confidence");
+      if (jetPriVal) setJetPriorityConfidence(jetPriVal);
+      const jetLabelVal = await getSetting("jet_smart_label_threshold");
+      if (jetLabelVal) setJetSmartLabelThreshold(jetLabelVal);
+      const jetNotifyVal = await getSetting("jet_notify_confidence");
+      if (jetNotifyVal) setJetNotifyConfidence(jetNotifyVal);
 
       // Load smart notification settings
       const smartNotif = await getSetting("smart_notifications");
       setSmartNotifications(smartNotif !== "false");
+      const smartNotifJet = await getSetting("smart_notify_use_jet");
+      setSmartNotifyUseJet(smartNotifJet !== "false");
       const notifCats = await getSetting("notify_categories");
       if (notifCats) {
         setNotifyCategories(new Set(notifCats.split(",").map((s) => s.trim()).filter(Boolean)));
@@ -233,6 +376,12 @@ export function SettingsPage() {
       // Load cache settings
       const cacheMax = await getSetting("attachment_cache_max_mb");
       setCacheMaxMb(cacheMax ?? "500");
+
+      // Load proxy settings
+      const pMode = await getSetting("proxy_mode");
+      if (pMode === "off" || pMode === "custom") setProxyMode(pMode);
+      const pUrl = await getSetting("proxy_url");
+      if (pUrl) setProxyUrl(pUrl);
       try {
         const { getCacheSize } = await import("@/services/attachments/cacheManager");
         const size = await getCacheSize();
@@ -304,54 +453,23 @@ export function SettingsPage() {
     }
   }, [autostartEnabled]);
 
-  const handleRemoveAccount = useCallback(
-    async (accountId: string) => {
-      removeClient(accountId);
-      await deleteAccount(accountId);
-      removeAccountFromStore(accountId);
-    },
-    [removeAccountFromStore],
-  );
-
-  const handleReauthorizeAccount = useCallback(
-    async (accountId: string, email: string) => {
-      setReauthStatus((prev) => ({ ...prev, [accountId]: "authorizing" }));
-      try {
-        await reauthorizeAccount(accountId, email);
-        setReauthStatus((prev) => ({ ...prev, [accountId]: "done" }));
-        setTimeout(() => {
-          setReauthStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      } catch (err) {
-        console.error("Re-authorization failed:", err);
-        setReauthStatus((prev) => ({ ...prev, [accountId]: "error" }));
-        setTimeout(() => {
-          setReauthStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      }
-    },
-    [],
-  );
-
-  const handleResyncAccount = useCallback(
-    async (accountId: string) => {
-      setResyncStatus((prev) => ({ ...prev, [accountId]: "syncing" }));
-      try {
-        await resyncAccount(accountId);
-        setResyncStatus((prev) => ({ ...prev, [accountId]: "done" }));
-        setTimeout(() => {
-          setResyncStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      } catch (err) {
-        console.error("Resync failed:", err);
-        setResyncStatus((prev) => ({ ...prev, [accountId]: "error" }));
-        setTimeout(() => {
-          setResyncStatus((prev) => ({ ...prev, [accountId]: "idle" }));
-        }, 3000);
-      }
-    },
-    [],
-  );
+  // Keep the sidebar (which reads the account store) in step with the names
+  // and accounts edited on this page.
+  const handleAccountsChanged = useCallback(async () => {
+    const rows = await getAllAccounts();
+    const activeId = useAccountStore.getState().activeAccountId;
+    setAccounts(
+      rows.map((a) => ({
+        id: a.id,
+        email: a.email,
+        displayName: a.display_name,
+        avatarUrl: a.avatar_url,
+        isActive: a.id === activeId,
+        provider: a.provider,
+      })),
+      activeId,
+    );
+  }, [setAccounts]);
 
   const activeTabDef = tabs.find((t) => t.id === activeTab);
 
@@ -362,11 +480,11 @@ export function SettingsPage() {
         <button
           onClick={() => navigateToLabel("inbox")}
           className="p-1.5 -ml-1 rounded-md text-text-secondary hover:text-text-primary hover:bg-bg-hover transition-colors"
-          title="Back to Inbox"
+          title={t("Back to Inbox")}
         >
           <ArrowLeft size={18} />
         </button>
-        <h1 className="text-base font-semibold text-text-primary">Settings</h1>
+        <h1 className="text-base font-semibold text-text-primary">{t("Settings")}</h1>
       </div>
 
       {/* Body: sidebar nav + content */}
@@ -387,7 +505,7 @@ export function SettingsPage() {
                 }`}
               >
                 <Icon size={15} className="shrink-0" />
-                {tab.label}
+                {t(tab.label)}
               </button>
             );
           })}
@@ -400,7 +518,7 @@ export function SettingsPage() {
             {activeTabDef && (
               <div className="mb-6">
                 <h2 className="text-lg font-semibold text-text-primary">
-                  {activeTabDef.label}
+                  {t(activeTabDef.label)}
                 </h2>
               </div>
             )}
@@ -408,8 +526,23 @@ export function SettingsPage() {
             <div className="space-y-8">
               {activeTab === "general" && (
                 <>
-                  <Section title="Appearance">
-                    <SettingRow label="Theme">
+                  <Section title={t("Appearance")}>
+                    <SettingRow label={t("Language")}>
+                      <select
+                        value={language}
+                        onChange={(e) => {
+                          void changeLanguage(e.target.value as "en" | "zh-CN");
+                        }}
+                        className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
+                      >
+                        {LANGUAGES.map((lang) => (
+                          <option key={lang.value} value={lang.value}>
+                            {lang.nativeLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </SettingRow>
+                    <SettingRow label={t("Theme")}>
                       <select
                         value={theme}
                         onChange={(e) => {
@@ -419,12 +552,12 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="system">System</option>
-                        <option value="light">Light</option>
-                        <option value="dark">Dark</option>
+                        <option value="system">{t("System")}</option>
+                        <option value="light">{t("Light")}</option>
+                        <option value="dark">{t("Dark")}</option>
                       </select>
                     </SettingRow>
-                    <SettingRow label="Reading pane">
+                    <SettingRow label={t("Reading pane")}>
                       <select
                         value={readingPanePosition}
                         onChange={(e) => {
@@ -432,12 +565,12 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="right">Right</option>
-                        <option value="bottom">Bottom</option>
-                        <option value="hidden">Off</option>
+                        <option value="right">{t("Right")}</option>
+                        <option value="bottom">{t("Bottom")}</option>
+                        <option value="hidden">{t("Off")}</option>
                       </select>
                     </SettingRow>
-                    <SettingRow label="Email density">
+                    <SettingRow label={t("Email density")}>
                       <select
                         value={emailDensity}
                         onChange={(e) => {
@@ -445,12 +578,12 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="compact">Compact</option>
-                        <option value="default">Default</option>
-                        <option value="spacious">Spacious</option>
+                        <option value="compact">{t("Compact")}</option>
+                        <option value="default">{t("Default")}</option>
+                        <option value="spacious">{t("Spacious")}</option>
                       </select>
                     </SettingRow>
-                    <SettingRow label="Font size">
+                    <SettingRow label={t("Font size")}>
                       <select
                         value={fontScale}
                         onChange={(e) => {
@@ -458,30 +591,30 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="small">Small</option>
-                        <option value="default">Default</option>
-                        <option value="large">Large</option>
-                        <option value="xlarge">Extra Large</option>
+                        <option value="small">{t("Small")}</option>
+                        <option value="default">{t("Default")}</option>
+                        <option value="large">{t("Large")}</option>
+                        <option value="xlarge">{t("Extra Large")}</option>
                       </select>
                     </SettingRow>
-                    <SettingRow label="Accent color">
+                    <SettingRow label={t("Accent color")}>
                       <div className="flex items-center gap-2">
-                        {COLOR_THEMES.map((t) => {
-                          const isSelected = colorTheme === t.id;
+                        {COLOR_THEMES.map((themeOption) => {
+                          const isSelected = colorTheme === themeOption.id;
                           return (
                             <button
-                              key={t.id}
-                              onClick={() => setColorTheme(t.id)}
-                              title={t.name}
+                              key={themeOption.id}
+                              onClick={() => setColorTheme(themeOption.id)}
+                              title={t(themeOption.name)}
                               className={`relative w-7 h-7 rounded-full transition-all ${
                                 isSelected
                                   ? "ring-2 ring-offset-2 ring-offset-bg-primary scale-110"
                                   : "hover:scale-105"
                               }`}
                               style={{
-                                backgroundColor: t.swatch,
+                                backgroundColor: themeOption.swatch,
                                 boxShadow: isSelected
-                                  ? `0 0 0 2px var(--color-bg-primary), 0 0 0 4px ${t.swatch}`
+                                  ? `0 0 0 2px var(--color-bg-primary), 0 0 0 4px ${themeOption.swatch}`
                                   : undefined,
                               }}
                             >
@@ -493,7 +626,7 @@ export function SettingsPage() {
                         })}
                       </div>
                     </SettingRow>
-                    <SettingRow label="Inbox view mode">
+                    <SettingRow label={t("Inbox view mode")}>
                       <select
                         value={inboxViewMode}
                         onChange={(e) => {
@@ -501,13 +634,13 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="unified">Unified</option>
-                        <option value="split">Split (Categories)</option>
+                        <option value="unified">{t("Unified")}</option>
+                        <option value="split">{t("Split (Categories)")}</option>
                       </select>
                     </SettingRow>
                     <ToggleRow
-                      label="Reduce motion"
-                      description="Disable animated background effects (fixes flickering on some GPUs)"
+                      label={t("Reduce motion")}
+                      description={t("Disable animated background effects (fixes flickering on some GPUs)")}
                       checked={reduceMotion}
                       onToggle={() => setReduceMotion(!reduceMotion)}
                     />
@@ -515,19 +648,19 @@ export function SettingsPage() {
 
                   <SidebarNavEditor />
 
-                  <Section title="Startup">
+                  <Section title={t("Startup")}>
                     <ToggleRow
-                      label="Launch at login"
-                      description="Start Velo automatically when you log in (minimized to tray)"
+                      label={t("Launch at login")}
+                      description={t("Start Velo automatically when you log in (minimized to tray)")}
                       checked={autostartEnabled}
                       onToggle={handleAutostartToggle}
                     />
                   </Section>
 
-                  <Section title="Privacy & Security">
+                  <Section title={t("Privacy & Security")}>
                     <ToggleRow
-                      label="Block remote images"
-                      description="Hides tracking pixels and remote images until you choose to load them"
+                      label={t("Block remote images")}
+                      description={t("Hides tracking pixels and remote images until you choose to load them")}
                       checked={blockRemoteImages}
                       onToggle={async () => {
                         const newVal = !blockRemoteImages;
@@ -536,8 +669,8 @@ export function SettingsPage() {
                       }}
                     />
                     <ToggleRow
-                      label="Phishing link detection"
-                      description="Scan message links for phishing indicators and show warnings"
+                      label={t("Phishing link detection")}
+                      description={t("Scan message links for phishing indicators and show warnings")}
                       checked={phishingDetectionEnabled}
                       onToggle={async () => {
                         const newVal = !phishingDetectionEnabled;
@@ -546,7 +679,7 @@ export function SettingsPage() {
                       }}
                     />
                     {phishingDetectionEnabled && (
-                      <SettingRow label="Detection sensitivity">
+                      <SettingRow label={t("Detection sensitivity")}>
                         <select
                           value={phishingSensitivity}
                           onChange={async (e) => {
@@ -556,20 +689,20 @@ export function SettingsPage() {
                           }}
                           className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                         >
-                          <option value="low">Low (fewer warnings)</option>
-                          <option value="default">Default</option>
-                          <option value="high">High (more warnings)</option>
+                          <option value="low">{t("Low (fewer warnings)")}</option>
+                          <option value="default">{t("Default")}</option>
+                          <option value="high">{t("High (more warnings)")}</option>
                         </select>
                       </SettingRow>
                     )}
                   </Section>
 
-                  <Section title="Storage">
+                  <Section title={t("Storage")}>
                     <div className="flex items-center justify-between">
                       <div>
-                        <span className="text-sm text-text-secondary">Attachment cache</span>
+                        <span className="text-sm text-text-secondary">{t("Attachment cache")}</span>
                         <p className="text-xs text-text-tertiary mt-0.5">
-                          {cacheSizeMb !== null ? `${cacheSizeMb} MB used` : "Calculating..."}
+                          {cacheSizeMb !== null ? t("{size} MB used", { size: cacheSizeMb }) : t("Calculating...")}
                         </p>
                       </div>
                       <Button
@@ -589,10 +722,10 @@ export function SettingsPage() {
                         disabled={clearingCache}
                         className="bg-bg-tertiary text-text-primary border border-border-primary"
                       >
-                        {clearingCache ? "Clearing..." : "Clear Cache"}
+                        {clearingCache ? t("Clearing...") : t("Clear Cache")}
                       </Button>
                     </div>
-                    <SettingRow label="Max cache size">
+                    <SettingRow label={t("Max cache size")}>
                       <select
                         value={cacheMaxMb}
                         onChange={async (e) => {
@@ -602,28 +735,112 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="100">100 MB</option>
-                        <option value="250">250 MB</option>
-                        <option value="500">500 MB</option>
-                        <option value="1000">1 GB</option>
-                        <option value="2000">2 GB</option>
+                        <option value="100">{t("100 MB")}</option>
+                        <option value="250">{t("250 MB")}</option>
+                        <option value="500">{t("500 MB")}</option>
+                        <option value="1000">{t("1 GB")}</option>
+                        <option value="2000">{t("2 GB")}</option>
                       </select>
                     </SettingRow>
+                  </Section>
+
+                  <Section title={t("Network")}>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <span className="text-sm text-text-secondary">{t("Proxy")}</span>
+                        <p className="text-xs text-text-tertiary mt-0.5 max-w-md">
+                          {proxyMode === "custom"
+                            ? t("Custom: provider requests and update checks go through the proxy below")
+                            : proxyMode === "off"
+                              ? t("Off: provider requests and update checks go direct")
+                              : t("Auto: follow system proxy settings; direct when none is configured")}
+                        </p>
+                      </div>
+                      <div className="flex flex-col items-end gap-2 shrink-0">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={handleProxyTest}
+                          disabled={
+                            proxyTesting ||
+                            (proxyMode === "custom" && !/^https?:\/\/.+/.test(proxyUrl.trim()))
+                          }
+                          className="bg-bg-tertiary text-text-primary border border-border-primary"
+                        >
+                          {proxyTesting ? t("Testing...") : t("Test")}
+                        </Button>
+                        <div className="inline-flex items-center bg-bg-tertiary rounded-md p-0.5 gap-0.5 border border-border-primary">
+                          {(["auto", "off", "custom"] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              onClick={() => handleProxyModeChange(mode)}
+                              className={`px-3 py-1 text-xs rounded-[5px] border transition-colors ${
+                                proxyMode === mode
+                                  ? "bg-bg-primary text-text-primary border-border-primary shadow-sm"
+                                  : "text-text-tertiary border-transparent hover:text-text-primary"
+                              }`}
+                            >
+                              {t(mode === "auto" ? "Auto" : mode === "off" ? "Off" : "Custom")}
+                            </button>
+                          ))}
+                        </div>
+                        {proxyTestResult && (
+                          <span
+                            className={`text-xs ${proxyTestResult.ok ? "text-success" : "text-danger"}`}
+                          >
+                            {proxyTestResult.ok
+                              ? t(
+                                  proxyMode === "custom"
+                                    ? "Proxy available · {ms}ms"
+                                    : "Connected · {ms}ms",
+                                  { ms: proxyTestResult.latencyMs ?? 0 },
+                                )
+                              : t(proxyMode === "custom" ? "Proxy unavailable" : "Connection failed")}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {proxyMode === "custom" && (
+                      <div>
+                        <TextField
+                          label={t("Proxy address")}
+                          size="md"
+                          value={proxyUrl}
+                          onChange={(e) => setProxyUrl(e.target.value)}
+                          onBlur={async () => {
+                            await setSetting("proxy_url", proxyUrl.trim());
+                            const { clearProxyConfigCache } = await import(
+                              "@/services/network/proxyManager"
+                            );
+                            clearProxyConfigCache();
+                          }}
+                          placeholder="http://127.0.0.1:7890"
+                        />
+                        <p className="text-xs text-text-tertiary mt-1.5">
+                          {t("Supports http:// and https:// proxy addresses")}
+                        </p>
+                      </div>
+                    )}
+                    <p className="text-xs text-text-tertiary">
+                      {t(
+                        "Applies to AI provider requests and app update checks. Mail traffic (Gmail / IMAP) is not proxied.",
+                      )}
+                    </p>
                   </Section>
                 </>
               )}
 
               {activeTab === "notifications" && (
                 <>
-                  <Section title="Notifications">
+                  <Section title={t("Notifications")}>
                     <ToggleRow
-                      label="Enable notifications"
+                      label={t("Enable notifications")}
                       checked={notificationsEnabled}
                       onToggle={handleNotificationsToggle}
                     />
                     <ToggleRow
-                      label="Smart notifications"
-                      description="Only notify for selected categories and VIP senders"
+                      label={t("Smart notifications")}
+                      description={t("Only notify for selected categories and VIP senders")}
                       checked={smartNotifications}
                       onToggle={async () => {
                         const newVal = !smartNotifications;
@@ -631,13 +848,23 @@ export function SettingsPage() {
                         await setSetting("smart_notifications", newVal ? "true" : "false");
                       }}
                     />
+                    <ToggleRow
+                      label={t("Let Jet fine-filter notifications")}
+                      description={t("Inside the allowed categories, the local decision model decides whether each email is worth interrupting you. Only applies when the local decision model is enabled.")}
+                      checked={smartNotifyUseJet}
+                      onToggle={async () => {
+                        const newVal = !smartNotifyUseJet;
+                        setSmartNotifyUseJet(newVal);
+                        await setSetting("smart_notify_use_jet", newVal ? "true" : "false");
+                      }}
+                    />
                   </Section>
 
                   {smartNotifications && (
                     <>
-                      <Section title="Category Filters">
+                      <Section title={t("Category Filters")}>
                         <div>
-                          <span className="text-sm text-text-secondary">Notify for categories</span>
+                          <span className="text-sm text-text-secondary">{t("Notify for categories")}</span>
                           <div className="flex flex-wrap gap-2 mt-2">
                             {(["Primary", "Updates", "Promotions", "Social", "Newsletters"] as const).map((cat) => (
                               <button
@@ -655,16 +882,16 @@ export function SettingsPage() {
                                     : "bg-bg-tertiary text-text-tertiary border-border-primary hover:text-text-primary"
                                 }`}
                               >
-                                {cat}
+                                {t(cat)}
                               </button>
                             ))}
                           </div>
                         </div>
                       </Section>
 
-                      <Section title="VIP Senders">
+                      <Section title={t("VIP Senders")}>
                         <p className="text-xs text-text-tertiary mb-2">
-                          These senders always trigger notifications regardless of category
+                          {t("These senders always trigger notifications regardless of category")}
                         </p>
                         <div className="space-y-1.5">
                           {vipSenders.map((vip) => (
@@ -682,7 +909,7 @@ export function SettingsPage() {
                                 }}
                                 className="text-xs text-danger hover:text-danger/80 ml-2 shrink-0"
                               >
-                                Remove
+                                {t("Remove")}
                               </button>
                             </div>
                           ))}
@@ -717,7 +944,7 @@ export function SettingsPage() {
                             }}
                             disabled={!newVipEmail.trim()}
                           >
-                            Add
+                            {t("Add")}
                           </Button>
                         </div>
                       </Section>
@@ -728,28 +955,28 @@ export function SettingsPage() {
 
               {activeTab === "composing" && (
                 <>
-                  <Section title="Sending">
-                    <SettingRow label="Undo send delay">
+                  <Section title={t("Sending")}>
+                    <SettingRow label={t("Undo send delay")}>
                       <select
                         value={undoSendDelay}
                         onChange={(e) => handleUndoDelayChange(e.target.value)}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="5">5 seconds</option>
-                        <option value="10">10 seconds</option>
-                        <option value="30">30 seconds</option>
+                        <option value="5">{t("5 seconds")}</option>
+                        <option value="10">{t("10 seconds")}</option>
+                        <option value="30">{t("30 seconds")}</option>
                       </select>
                     </SettingRow>
                     <ToggleRow
-                      label="Send and archive"
-                      description="Automatically archive threads after sending a reply"
+                      label={t("Send and archive")}
+                      description={t("Automatically archive threads after sending a reply")}
                       checked={sendAndArchive}
                       onToggle={() => setSendAndArchive(!sendAndArchive)}
                     />
                   </Section>
 
-                  <Section title="Behavior">
-                    <SettingRow label="Default reply action">
+                  <Section title={t("Behavior")}>
+                    <SettingRow label={t("Default reply action")}>
                       <select
                         value={defaultReplyMode}
                         onChange={(e) => {
@@ -757,11 +984,11 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="reply">Reply</option>
-                        <option value="replyAll">Reply All</option>
+                        <option value="reply">{t("Reply")}</option>
+                        <option value="replyAll">{t("Reply All")}</option>
                       </select>
                     </SettingRow>
-                    <SettingRow label="Mark as read">
+                    <SettingRow label={t("Mark as read")}>
                       <select
                         value={markAsReadBehavior}
                         onChange={(e) => {
@@ -769,18 +996,18 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="instant">Instantly</option>
-                        <option value="2s">After 2 seconds</option>
-                        <option value="manual">Manually</option>
+                        <option value="instant">{t("Instantly")}</option>
+                        <option value="2s">{t("After 2 seconds")}</option>
+                        <option value="manual">{t("Manually")}</option>
                       </select>
                     </SettingRow>
                   </Section>
 
-                  <Section title="Signatures">
+                  <Section title={t("Signatures")}>
                     <SignatureEditor />
                   </Section>
 
-                  <Section title="Templates">
+                  <Section title={t("Templates")}>
                     <TemplateEditor />
                   </Section>
                 </>
@@ -788,38 +1015,87 @@ export function SettingsPage() {
 
               {activeTab === "mail-rules" && (
                 <>
-                  <Section title="Labels">
+                  <Section title={t("Action Rules")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Create, rename, recolor, delete, or reorder your Gmail labels.
+                      {t("Decide how each inbox email is sorted into Urgent, Action, FYI, or Low. Needs Action shows only unread Urgent and Action mail.")}
                     </p>
-                    <LabelEditor />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="primary" size="sm" onClick={() => setShowRuleGraph(true)}>
+                        {t("Edit rule graph")}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={ruleGraphApplying}
+                        onClick={async () => {
+                          const acc = accounts.find((a) => a.isActive);
+                          if (!acc) {
+                            setRuleGraphMessage(t("Add an account first"));
+                            return;
+                          }
+                          setRuleGraphApplying(true);
+                          setRuleGraphMessage(null);
+                          try {
+                            const g = await getRuleGraph();
+                            const res = await applyRuleGraphToInbox(g, acc.id, 500);
+                            setRuleGraphMessage(
+                              t("Re-graded {count} emails ({skipped} kept manual)", {
+                                count: res.updated,
+                                skipped: res.skippedManual,
+                              }),
+                            );
+                          } catch {
+                            setRuleGraphMessage(t("Apply failed"));
+                          } finally {
+                            setRuleGraphApplying(false);
+                          }
+                        }}
+                      >
+                        {ruleGraphApplying ? t("Applying…") : t("Apply to inbox")}
+                      </Button>
+                      {ruleGraphMessage && <span className="text-xs text-text-tertiary">{ruleGraphMessage}</span>}
+                    </div>
                   </Section>
 
-                  <Section title="Filters">
+                  {isImapActiveAccount ? (
+                    <Section title={t("Labels")}>
+                      <p className="text-xs text-text-tertiary mb-3">
+                        {t("IMAP accounts organize mail with server folders. Create, rename, or delete folders directly on your mail server — in the app, drag threads onto a folder in the sidebar to move them.")}
+                      </p>
+                    </Section>
+                  ) : (
+                    <Section title={t("Labels")}>
+                      <p className="text-xs text-text-tertiary mb-3">
+                        {t("Create, rename, recolor, delete, or reorder your Gmail labels.")}
+                      </p>
+                      <LabelEditor />
+                    </Section>
+                  )}
+
+                  <Section title={t("Filters")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Filters automatically apply actions to new incoming emails during sync.
+                      {t("Filters automatically apply actions to new incoming emails during sync.")}
                     </p>
                     <FilterEditor />
                   </Section>
 
-                  <Section title="Smart Labels">
+                  <Section title={t("Smart Labels")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Describe what emails should get a label using plain English. AI automatically labels matching emails during sync.
+                      {t("Describe what emails should get a label using plain English. AI automatically labels matching emails during sync.")}
                     </p>
                     <SmartLabelEditor />
                   </Section>
 
-                  <Section title="Smart Folders">
+                  <Section title={t("Smart Folders")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Smart folders are saved searches that automatically show matching emails. Use search operators like <code className="bg-bg-tertiary px-1 rounded">is:unread</code>, <code className="bg-bg-tertiary px-1 rounded">from:</code>, <code className="bg-bg-tertiary px-1 rounded">has:attachment</code>, <code className="bg-bg-tertiary px-1 rounded">after:</code>.
+                      {t("Smart folders are saved searches that automatically show matching emails. Use search operators like")} <code className="bg-bg-tertiary px-1 rounded">is:unread</code>, <code className="bg-bg-tertiary px-1 rounded">from:</code>, <code className="bg-bg-tertiary px-1 rounded">has:attachment</code>, <code className="bg-bg-tertiary px-1 rounded">after:</code>.
                     </p>
                     <SmartFolderEditor />
                   </Section>
 
-                  <Section title="Quick Steps">
+                  <Section title={t("Quick Steps")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Quick steps let you chain multiple actions together into a single click.
-                      Apply them from the right-click menu on any thread.
+                      {t("Quick steps let you chain multiple actions together into a single click. Apply them from the right-click menu on any thread.")}
                     </p>
                     <QuickStepEditor />
                   </Section>
@@ -828,16 +1104,16 @@ export function SettingsPage() {
 
               {activeTab === "people" && (
                 <>
-                  <Section title="Contacts">
+                  <Section title={t("Contacts")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Contacts are automatically added when you send or receive emails. Edit display names or remove contacts below.
+                      {t("Contacts are automatically added when you send or receive emails. Edit display names or remove contacts below.")}
                     </p>
                     <ContactEditor />
                   </Section>
 
-                  <Section title="Subscriptions">
+                  <Section title={t("Subscriptions")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      View all detected newsletter and promotional senders. Unsubscribe using RFC 8058 one-click POST, mailto, or browser fallback.
+                      {t("View all detected newsletter and promotional senders. Unsubscribe using RFC 8058 one-click POST, mailto, or browser fallback.")}
                     </p>
                     <SubscriptionManager />
                   </Section>
@@ -846,118 +1122,30 @@ export function SettingsPage() {
 
               {activeTab === "accounts" && (
                 <>
-                  <Section title="Mail Accounts">
-                    {accounts.filter((a) => a.provider !== "caldav").length === 0 ? (
-                      <p className="text-sm text-text-tertiary">
-                        No mail accounts connected
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {accounts.filter((a) => a.provider !== "caldav").map((account) => {
-                          const providerLabel = account.provider === "imap" ? "IMAP" : "Gmail";
-                          return (
-                            <div
-                              key={account.id}
-                              className="flex items-center justify-between py-2.5 px-4 bg-bg-secondary rounded-lg"
-                            >
-                              <div>
-                                <div className="text-sm font-medium text-text-primary flex items-center gap-2">
-                                  {account.displayName ?? account.email}
-                                  <span className="text-[0.6rem] font-medium px-1.5 py-0.5 rounded-full bg-bg-tertiary text-text-tertiary">
-                                    {providerLabel}
-                                  </span>
-                                </div>
-                                <div className="text-xs text-text-tertiary">
-                                  {account.email}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-3">
-                                <button
-                                  onClick={() => handleReauthorizeAccount(account.id, account.email)}
-                                  disabled={reauthStatus[account.id] === "authorizing"}
-                                  className="text-xs text-accent hover:text-accent-hover transition-colors disabled:opacity-50"
-                                >
-                                  {reauthStatus[account.id] === "authorizing" && "Waiting..."}
-                                  {reauthStatus[account.id] === "done" && "Done!"}
-                                  {reauthStatus[account.id] === "error" && "Failed"}
-                                  {(!reauthStatus[account.id] || reauthStatus[account.id] === "idle") && "Re-authorize"}
-                                </button>
-                                <button
-                                  onClick={() => handleResyncAccount(account.id)}
-                                  disabled={resyncStatus[account.id] === "syncing"}
-                                  className="text-xs text-accent hover:text-accent-hover transition-colors disabled:opacity-50"
-                                >
-                                  {resyncStatus[account.id] === "syncing" && "Resyncing..."}
-                                  {resyncStatus[account.id] === "done" && "Done!"}
-                                  {resyncStatus[account.id] === "error" && "Failed"}
-                                  {(!resyncStatus[account.id] || resyncStatus[account.id] === "idle") && "Resync"}
-                                </button>
-                                <button
-                                  onClick={() => handleRemoveAccount(account.id)}
-                                  className="text-xs text-danger hover:text-danger/80 transition-colors"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                  <Section title={t("Mail Accounts")}>
+                    <p className="text-xs text-text-tertiary mb-3">
+                      {t("Pick an account to edit its name, send-as identities, calendar and server settings. A shared mailbox is just another account: add it with the same server and password.")}
+                    </p>
+                    <AccountsSettingsSection onAccountChanged={handleAccountsChanged} />
                   </Section>
 
-                  {accounts.some((a) => a.provider === "caldav") && (
-                    <Section title="Calendar Accounts">
-                      <div className="space-y-2">
-                        {accounts.filter((a) => a.provider === "caldav").map((account) => (
-                          <div
-                            key={account.id}
-                            className="flex items-center justify-between py-2.5 px-4 bg-bg-secondary rounded-lg"
-                          >
-                            <div>
-                              <div className="text-sm font-medium text-text-primary flex items-center gap-2">
-                                {account.displayName ?? account.email}
-                                <span className="text-[0.6rem] font-medium px-1.5 py-0.5 rounded-full bg-accent/10 text-accent">
-                                  CalDAV
-                                </span>
-                              </div>
-                              <div className="text-xs text-text-tertiary">
-                                {account.email}
-                              </div>
-                            </div>
-                            <button
-                              onClick={() => handleRemoveAccount(account.id)}
-                              className="text-xs text-danger hover:text-danger/80 transition-colors"
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </Section>
-                  )}
-
-                  <SendAsAliasesSection />
-
-                  <ImapCalDavSection />
-
-                  <Section title="Google API">
+                  <Section title={t("Google API")}>
                     <div className="space-y-3">
                       <TextField
-                        label="Client ID"
+                        label={t("Client ID")}
                         size="md"
                         type="text"
                         value={clientId}
                         onChange={(e) => setClientId(e.target.value)}
-                        placeholder="Google OAuth Client ID"
+                        placeholder={t("Google OAuth Client ID")}
                       />
                       <TextField
-                        label="Client Secret"
+                        label={t("Client Secret")}
                         size="md"
                         type="password"
                         value={clientSecret}
                         onChange={(e) => setClientSecret(e.target.value)}
-                        placeholder="Google OAuth Client Secret"
+                        placeholder={t("Google OAuth Client Secret")}
                       />
                       <Button
                         variant="primary"
@@ -965,15 +1153,15 @@ export function SettingsPage() {
                         onClick={handleSaveApiSettings}
                         disabled={!clientId.trim()}
                       >
-                        {apiSettingsSaved ? "Saved!" : "Save"}
+                        {apiSettingsSaved ? t("Saved!") : t("Save")}
                       </Button>
                     </div>
                   </Section>
 
-                  <Section title="Sync">
+                  <Section title={t("Sync")}>
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-text-secondary">
-                        Check for new mail
+                        {t("Check for new mail")}
                       </span>
                       <Button
                         variant="primary"
@@ -982,16 +1170,16 @@ export function SettingsPage() {
                         onClick={handleManualSync}
                         disabled={isSyncing || accounts.length === 0}
                       >
-                        {isSyncing ? "Syncing..." : "Sync now"}
+                        {isSyncing ? t("Syncing...") : t("Sync now")}
                       </Button>
                     </div>
                     <div className="flex items-center justify-between">
                       <div>
                         <span className="text-sm text-text-secondary">
-                          Full resync
+                          {t("Full resync")}
                         </span>
                         <p className="text-xs text-text-tertiary mt-0.5">
-                          Re-download all emails from scratch
+                          {t("Re-download all emails from scratch")}
                         </p>
                       </div>
                       <Button
@@ -1002,13 +1190,13 @@ export function SettingsPage() {
                         disabled={isSyncing || accounts.length === 0}
                         className="bg-bg-tertiary text-text-primary border border-border-primary"
                       >
-                        {isSyncing ? "Syncing..." : "Full resync"}
+                        {isSyncing ? t("Syncing...") : t("Full resync")}
                       </Button>
                     </div>
                   </Section>
 
-                  <Section title="Sync Period">
-                    <SettingRow label="Sync emails from">
+                  <Section title={t("Sync Period")}>
+                    <SettingRow label={t("Sync emails from")}>
                       <select
                         value={syncPeriodDays}
                         onChange={async (e) => {
@@ -1018,14 +1206,24 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="30">Last 30 days</option>
-                        <option value="90">Last 90 days</option>
-                        <option value="180">Last 180 days</option>
-                        <option value="365">Last 1 year</option>
+                        <option value="30">{t("Last 30 days")}</option>
+                        <option value="90">{t("Last 90 days")}</option>
+                        <option value="180">{t("Last 180 days")}</option>
+                        <option value="365">{t("Last 1 year")}</option>
                       </select>
                     </SettingRow>
+                    <ToggleRow
+                      label={t("Lazy folder sync (IMAP)")}
+                      description={t("Only INBOX, Sent, Drafts and Junk sync automatically; other folders sync when you open them")}
+                      checked={imapLazySync}
+                      onToggle={async () => {
+                        const newVal = !imapLazySync;
+                        setImapLazySync(newVal);
+                        await setSetting("imap_lazy_sync", newVal ? "true" : "false");
+                      }}
+                    />
                     <p className="text-xs text-text-tertiary">
-                      Changes apply on the next full resync.
+                      {t("Only this time range is fetched on the first sync; later syncs only fetch new mail. Changes apply on the next full resync.")}
                     </p>
                   </Section>
 
@@ -1039,15 +1237,15 @@ export function SettingsPage() {
 
               {activeTab === "ai" && (
                 <>
-                  <Section title="Provider">
+                  <Section title={t("Provider")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Choose which AI provider to use for summarization, compose assistance, and smart categorization.
+                      {t("Choose which AI provider to use for summarization, compose assistance, and smart categorization.")}
                     </p>
-                    <SettingRow label="AI Provider">
+                    <SettingRow label={t("AI Provider")}>
                       <select
                         value={aiProvider}
                         onChange={async (e) => {
-                          const val = e.target.value as "claude" | "openai" | "gemini" | "ollama" | "copilot";
+                          const val = e.target.value as "claude" | "openai" | "gemini" | "ollama" | "copilot" | "custom";
                           setAiProvider(val);
                           setAiTestResult(null);
                           await setSetting("ai_provider", val);
@@ -1056,34 +1254,36 @@ export function SettingsPage() {
                         }}
                         className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
                       >
-                        <option value="claude">Claude (Anthropic)</option>
-                        <option value="openai">OpenAI</option>
-                        <option value="gemini">Gemini (Google)</option>
-                        <option value="ollama">Local AI (Ollama / LMStudio)</option>
-                        <option value="copilot">GitHub Copilot</option>
+                        <option value="claude">{t("Claude (Anthropic)")}</option>
+                        <option value="openai">{t("OpenAI")}</option>
+                        <option value="gemini">{t("Gemini (Google)")}</option>
+                        <option value="ollama">{t("Local AI (Ollama / LMStudio)")}</option>
+                        <option value="copilot">{t("GitHub Copilot")}</option>
+                        <option value="custom">{t("Custom (OpenAI-compatible)")}</option>
                       </select>
                     </SettingRow>
                     <p className="text-xs text-text-tertiary">
-                      {aiProvider === "claude" && `Uses ${PROVIDER_MODELS.claude.find((m) => m.id === claudeModel)?.label ?? claudeModel}.`}
-                      {aiProvider === "openai" && `Uses ${PROVIDER_MODELS.openai.find((m) => m.id === openaiModel)?.label ?? openaiModel}.`}
-                      {aiProvider === "gemini" && `Uses ${PROVIDER_MODELS.gemini.find((m) => m.id === geminiModel)?.label ?? geminiModel}.`}
-                      {aiProvider === "ollama" && "Connect to a local Ollama or LMStudio server. No API key required."}
-                      {aiProvider === "copilot" && `Uses ${PROVIDER_MODELS.copilot.find((m) => m.id === copilotModel)?.label ?? copilotModel}. Requires a GitHub PAT with models:read permission.`}
+                      {aiProvider === "claude" && t("Uses {model}.", { model: PROVIDER_MODELS.claude.find((m) => m.id === claudeModel)?.label ?? claudeModel })}
+                      {aiProvider === "openai" && t("Uses {model}.", { model: PROVIDER_MODELS.openai.find((m) => m.id === openaiModel)?.label ?? openaiModel })}
+                      {aiProvider === "gemini" && t("Uses {model}.", { model: PROVIDER_MODELS.gemini.find((m) => m.id === geminiModel)?.label ?? geminiModel })}
+                      {aiProvider === "ollama" && t("Connect to a local Ollama or LMStudio server. No API key required.")}
+                      {aiProvider === "copilot" && t("Uses {model}. Requires a GitHub PAT with models:read permission.", { model: PROVIDER_MODELS.copilot.find((m) => m.id === copilotModel)?.label ?? copilotModel })}
+                      {aiProvider === "custom" && t("Any OpenAI-compatible API or gateway: DeepSeek, Zhipu (GLM), Kimi, Qwen, magpie and more. Enter a base URL, API key and model name.")}
                     </p>
                   </Section>
 
                   {aiProvider === "ollama" ? (
-                    <Section title="Local Server">
+                    <Section title={t("Local Server")}>
                       <div className="space-y-3">
                         <TextField
-                          label="Server URL"
+                          label={t("Server URL")}
                           size="md"
                           value={ollamaServerUrl}
                           onChange={(e) => setOllamaServerUrl(e.target.value)}
                           placeholder="http://localhost:11434"
                         />
                         <TextField
-                          label="Model Name"
+                          label={t("Model Name")}
                           size="md"
                           value={ollamaModel}
                           onChange={(e) => setOllamaModel(e.target.value)}
@@ -1103,7 +1303,7 @@ export function SettingsPage() {
                             }}
                             disabled={!ollamaServerUrl.trim() || !ollamaModel.trim()}
                           >
-                            {aiKeySaved ? "Saved!" : "Save"}
+                            {aiKeySaved ? t("Saved!") : t("Save")}
                           </Button>
                           <Button
                             variant="secondary"
@@ -1124,26 +1324,159 @@ export function SettingsPage() {
                             disabled={!ollamaServerUrl.trim() || !ollamaModel.trim() || aiTesting}
                             className="bg-bg-tertiary text-text-primary border border-border-primary"
                           >
-                            {aiTesting ? "Testing..." : "Test Connection"}
+                            {aiTesting ? t("Testing...") : t("Test Connection")}
                           </Button>
                           {aiTestResult === "success" && (
-                            <span className="text-xs text-success">Connected!</span>
+                            <span className="text-xs text-success">{t("Connected!")}</span>
                           )}
                           {aiTestResult === "fail" && (
-                            <span className="text-xs text-danger">Connection failed</span>
+                            <span className="text-xs text-danger">{t("Connection failed")}</span>
+                          )}
+                        </div>
+                      </div>
+                    </Section>
+                  ) : aiProvider === "custom" ? (
+                    <Section title={t("Custom OpenAI-Compatible API")}>
+                      <div className="space-y-3">
+                        <TextField
+                          label={t("Base URL")}
+                          size="md"
+                          value={customBaseUrl}
+                          onChange={(e) => setCustomBaseUrl(e.target.value)}
+                          onBlur={() => void persistCustomConfig()}
+                          placeholder="https://api.deepseek.com/v1"
+                        />
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs text-text-tertiary">{t("Common presets:")}</span>
+                          {([
+                            { label: "智谱 GLM", url: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6" },
+                            { label: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+                            { label: "Kimi", url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
+                            { label: "Qwen", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+                            {
+                              label: "magpie",
+                              url: "http://127.0.0.1:3425/v1",
+                              model: "",
+                              apiKey: "magpie",
+                              fetchModels: true,
+                            },
+                          ] as { label: string; url: string; model: string; apiKey?: string; fetchModels?: boolean }[]).map(
+                            (p) => (
+                              <button
+                                key={p.label}
+                                type="button"
+                                title={p.fetchModels ? t("Local model gateway — fills the URL, key and model list automatically") : undefined}
+                                onClick={() => {
+                                  setCustomBaseUrl(p.url);
+                                  setCustomModel(p.model);
+                                  // Don't clobber a real token the user already typed
+                                  // with the preset's placeholder key.
+                                  if (p.apiKey !== undefined && !customApiKey.trim()) setCustomApiKey(p.apiKey);
+                                  setCustomModels([]);
+                                  setModelListError(false);
+                                  if (p.fetchModels) void fetchModelList(p.url, customApiKey.trim() || (p.apiKey ?? ""));
+                                }}
+                                className="px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors"
+                              >
+                                {p.label}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                        <TextField
+                          label={t("API Key (optional for local servers)")}
+                          size="md"
+                          type="password"
+                          value={customApiKey}
+                          onChange={(e) => setCustomApiKey(e.target.value)}
+                          onBlur={() => void persistCustomConfig()}
+                          placeholder="sk-..."
+                        />
+                        <TextField
+                          label={t("Model Name")}
+                          size="md"
+                          value={customModel}
+                          onChange={(e) => setCustomModel(e.target.value)}
+                          onBlur={() => void persistCustomConfig()}
+                          placeholder="glm-4.6"
+                        />
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => void fetchModelList(customBaseUrl.trim(), customApiKey.trim())}
+                            disabled={!customBaseUrl.trim() || fetchingModels}
+                            className="px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors disabled:opacity-50"
+                          >
+                            {fetchingModels ? t("Fetching models...") : t("Fetch model list")}
+                          </button>
+                          <span className="text-xs text-text-tertiary">
+                            {t("Fetches /v1/models — works with magpie and other OpenAI-compatible gateways")}
+                          </span>
+                        </div>
+                        {modelListError && (
+                          <span className="text-xs text-danger">
+                            {t("Could not fetch the model list. Check the base URL and that the gateway is running.")}
+                          </span>
+                        )}
+                        {customModels.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                            {customModels.map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => {
+                                  setCustomModel(m);
+                                  void persistCustomConfig({ model: m });
+                                }}
+                                className={
+                                  m === customModel
+                                    ? "px-2 py-1 text-xs rounded-md border border-accent bg-accent/10 text-accent"
+                                    : "px-2 py-1 text-xs rounded-md border border-border-primary bg-bg-tertiary text-text-secondary hover:text-text-primary hover:border-accent transition-colors"
+                                }
+                              >
+                                {m}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="primary"
+                            size="md"
+                            onClick={async () => {
+                              await persistCustomConfig();
+                            }}
+                            disabled={!customBaseUrl.trim() || !customModel.trim()}
+                          >
+                            {aiKeySaved ? t("Saved!") : t("Save")}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="md"
+                            onClick={() => void testCustomConnection()}
+                            disabled={!customBaseUrl.trim() || !customModel.trim() || aiTesting}
+                            className="bg-bg-tertiary text-text-primary border border-border-primary"
+                          >
+                            {aiTesting ? t("Testing...") : t("Test Connection")}
+                          </Button>
+                          {aiTestResult === "success" && (
+                            <span className="text-xs text-success">{t("Connected!")}</span>
+                          )}
+                          {aiTestResult === "fail" && (
+                            <span className="text-xs text-danger">{t("Connection failed")}</span>
                           )}
                         </div>
                       </div>
                     </Section>
                   ) : (
-                    <Section title="API Key">
+                    <Section title={t("API Key")}>
                       <div className="space-y-3">
                         <TextField
                           label={
-                            aiProvider === "claude" ? "Anthropic API Key"
-                            : aiProvider === "openai" ? "OpenAI API Key"
-                            : aiProvider === "copilot" ? "GitHub Personal Access Token"
-                            : "Google AI API Key"
+                            aiProvider === "claude" ? t("Anthropic API Key")
+                            : aiProvider === "openai" ? t("OpenAI API Key")
+                            : aiProvider === "copilot" ? t("GitHub Personal Access Token")
+                            : t("Google AI API Key")
                           }
                           size="md"
                           type="password"
@@ -1166,7 +1499,7 @@ export function SettingsPage() {
                             : "AI..."
                           }
                         />
-                        <SettingRow label="Model">
+                        <SettingRow label={t("Model")}>
                           <select
                             value={
                               aiProvider === "claude" ? claudeModel
@@ -1228,7 +1561,7 @@ export function SettingsPage() {
                               : geminiApiKey.trim())
                             }
                           >
-                            {aiKeySaved ? "Saved!" : "Save Key"}
+                            {aiKeySaved ? t("Saved!") : t("Save Key")}
                           </Button>
                           <Button
                             variant="secondary"
@@ -1254,23 +1587,182 @@ export function SettingsPage() {
                             }
                             className="bg-bg-tertiary text-text-primary border border-border-primary"
                           >
-                            {aiTesting ? "Testing..." : "Test Connection"}
+                            {aiTesting ? t("Testing...") : t("Test Connection")}
                           </Button>
                           {aiTestResult === "success" && (
-                            <span className="text-xs text-success">Connected!</span>
+                            <span className="text-xs text-success">{t("Connected!")}</span>
                           )}
                           {aiTestResult === "fail" && (
-                            <span className="text-xs text-danger">Connection failed</span>
+                            <span className="text-xs text-danger">{t("Connection failed")}</span>
                           )}
                         </div>
                       </div>
                     </Section>
                   )}
 
-                  <Section title="Features">
+                  <Section title={t("Local Decision Model (Jet)")}>
+                    <p className="text-xs text-text-tertiary mb-3">
+                      {t("Use a small local model to categorize, prioritize and label incoming mail. It is much faster and cheaper than a cloud model; low-confidence results fall back to the AI provider above.")}
+                    </p>
                     <ToggleRow
-                      label="Enable AI features"
-                      description="Master toggle for all AI functionality"
+                      label={t("Use local decision model")}
+                      description={t("Classify emails on this machine through the local Jet server")}
+                      checked={jetEnabled}
+                      onToggle={async () => {
+                        const next = !jetEnabled;
+                        setJetEnabled(next);
+                        setJetTestResult(null);
+                        await setSetting("ai_decision_provider", next ? "jet" : "none");
+                        const { clearProviderClients } = await import("@/services/ai/providerManager");
+                        clearProviderClients();
+                      }}
+                    />
+                    {jetEnabled && (
+                      <div className="space-y-3 mt-3">
+                        <TextField
+                          label={t("Server URL")}
+                          size="md"
+                          value={jetBaseUrl}
+                          onChange={(e) => setJetBaseUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:10000"
+                        />
+                        <TextField
+                          label={t("API Key (optional for local servers)")}
+                          size="md"
+                          type="password"
+                          value={jetApiKey}
+                          onChange={(e) => setJetApiKey(e.target.value)}
+                          placeholder="(not required)"
+                        />
+                        <TextField
+                          label={t("Model Name")}
+                          size="md"
+                          value={jetModel}
+                          onChange={(e) => setJetModel(e.target.value)}
+                          placeholder="jet-0.6b"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <TextField
+                            label={t("Category confidence")}
+                            size="md"
+                            type="number"
+                            value={jetCategoryConfidence}
+                            onChange={(e) => setJetCategoryConfidence(e.target.value)}
+                            placeholder="0.50"
+                          />
+                          <TextField
+                            label={t("Priority confidence")}
+                            size="md"
+                            type="number"
+                            value={jetPriorityConfidence}
+                            onChange={(e) => setJetPriorityConfidence(e.target.value)}
+                            placeholder="0.45"
+                          />
+                          <TextField
+                            label={t("Label threshold")}
+                            size="md"
+                            type="number"
+                            value={jetSmartLabelThreshold}
+                            onChange={(e) => setJetSmartLabelThreshold(e.target.value)}
+                            placeholder="0.50"
+                          />
+                          <TextField
+                            label={t("Notify confidence")}
+                            size="md"
+                            type="number"
+                            value={jetNotifyConfidence}
+                            onChange={(e) => setJetNotifyConfidence(e.target.value)}
+                            placeholder="0.50"
+                          />
+                        </div>
+                        <p className="text-xs text-text-tertiary">
+                          {t("Results below these confidence scores fall back to the AI provider. Lower values trust the local model more; higher values fall back more often.")}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="primary"
+                            size="md"
+                            onClick={async () => {
+                              await setSetting("jet_base_url", jetBaseUrl.trim());
+                              await setSetting("jet_model", jetModel.trim());
+                              const clampThreshold = (value: string, fallback: number): number => {
+                                const parsed = Number.parseFloat(value);
+                                return Number.isFinite(parsed)
+                                  ? Math.min(1, Math.max(0, parsed))
+                                  : fallback;
+                              };
+                              await setSetting(
+                                "jet_category_confidence",
+                                String(clampThreshold(jetCategoryConfidence, 0.5)),
+                              );
+                              await setSetting(
+                                "jet_priority_confidence",
+                                String(clampThreshold(jetPriorityConfidence, 0.45)),
+                              );
+                              await setSetting(
+                                "jet_smart_label_threshold",
+                                String(clampThreshold(jetSmartLabelThreshold, 0.5)),
+                              );
+                              await setSetting(
+                                "jet_notify_confidence",
+                                String(clampThreshold(jetNotifyConfidence, 0.5)),
+                              );
+                              const trimmedKey = jetApiKey.trim();
+                              if (trimmedKey) {
+                                await setSecureSetting("jet_api_key", trimmedKey);
+                              }
+                              const { clearProviderClients } = await import("@/services/ai/providerManager");
+                              clearProviderClients();
+                              setJetKeySaved(true);
+                              setTimeout(() => setJetKeySaved(false), 2000);
+                            }}
+                            disabled={!jetBaseUrl.trim() || !jetModel.trim()}
+                          >
+                            {jetKeySaved ? t("Saved!") : t("Save")}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="md"
+                            onClick={async () => {
+                              setJetTesting(true);
+                              setJetTestResult(null);
+                              try {
+                                const { createJetProvider } = await import("@/services/ai/providers/jetProvider");
+                                const ok = await createJetProvider(
+                                  jetBaseUrl.trim(),
+                                  jetApiKey.trim(),
+                                  jetModel.trim(),
+                                ).testConnection();
+                                setJetTestResult(ok ? "success" : "fail");
+                              } catch {
+                                setJetTestResult("fail");
+                              } finally {
+                                setJetTesting(false);
+                              }
+                            }}
+                            disabled={!jetBaseUrl.trim() || jetTesting}
+                            className="bg-bg-tertiary text-text-primary border border-border-primary"
+                          >
+                            {jetTesting ? t("Testing...") : t("Test Connection")}
+                          </Button>
+                          {jetTestResult === "success" && (
+                            <span className="text-xs text-success">{t("Connected!")}</span>
+                          )}
+                          {jetTestResult === "fail" && (
+                            <span className="text-xs text-danger">{t("Connection failed")}</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-text-tertiary">
+                          {t("The server must be running locally (python -m app.main in the jev-style-mlx directory).")}
+                        </p>
+                      </div>
+                    )}
+                  </Section>
+
+                  <Section title={t("Features")}>
+                    <ToggleRow
+                      label={t("Enable AI features")}
+                      description={t("Master toggle for all AI functionality")}
                       checked={aiEnabled}
                       onToggle={async () => {
                         const newVal = !aiEnabled;
@@ -1279,8 +1771,8 @@ export function SettingsPage() {
                       }}
                     />
                     <ToggleRow
-                      label="Auto-categorize inbox"
-                      description="Use AI to refine rule-based categorization"
+                      label={t("Auto-categorize inbox")}
+                      description={t("Use AI to refine rule-based categorization")}
                       checked={aiAutoCategorize}
                       onToggle={async () => {
                         const newVal = !aiAutoCategorize;
@@ -1289,8 +1781,34 @@ export function SettingsPage() {
                       }}
                     />
                     <ToggleRow
-                      label="Auto-summarize threads"
-                      description="Show AI summaries on multi-message threads"
+                      label={t("Auto-prioritize inbox")}
+                      description={t("Flag urgent and action-needed emails so you can triage at a glance")}
+                      checked={aiAutoPrioritize}
+                      onToggle={async () => {
+                        const newVal = !aiAutoPrioritize;
+                        setAiAutoPrioritize(newVal);
+                        await setSetting("ai_auto_prioritize", newVal ? "true" : "false");
+                      }}
+                    />
+                    <p className="text-xs text-text-tertiary -mt-1 mb-3">
+                      {t("Rules are managed in Mail Rules → Action Rules.")}{" "}
+                      <button className="text-accent hover:underline" onClick={() => setActiveTab("mail-rules")}>
+                        {t("Open Action Rules")}
+                      </button>
+                    </p>
+                    <ToggleRow
+                      label={t("Auto-file inbox (IMAP folders)")}
+                      description={t("Let AI assign new inbox threads to your IMAP folders — local labels only, mail is never moved on the server")}
+                      checked={aiAutoFile}
+                      onToggle={async () => {
+                        const newVal = !aiAutoFile;
+                        setAiAutoFile(newVal);
+                        await setSetting("ai_auto_file", newVal ? "true" : "false");
+                      }}
+                    />
+                    <ToggleRow
+                      label={t("Auto-summarize threads")}
+                      description={t("Show AI summaries on multi-message threads")}
                       checked={aiAutoSummarize}
                       onToggle={async () => {
                         const newVal = !aiAutoSummarize;
@@ -1300,10 +1818,12 @@ export function SettingsPage() {
                     />
                   </Section>
 
-                  <Section title="Auto-Draft Replies">
+                  <AiPrivacySettings />
+
+                  <Section title={t("Auto-Draft Replies")}>
                     <ToggleRow
-                      label="Auto-draft replies"
-                      description="Pre-populate the reply editor with an AI-generated draft"
+                      label={t("Auto-draft replies")}
+                      description={t("Pre-populate the reply editor with an AI-generated draft")}
                       checked={aiAutoDraftEnabled}
                       onToggle={async () => {
                         const newVal = !aiAutoDraftEnabled;
@@ -1312,8 +1832,8 @@ export function SettingsPage() {
                       }}
                     />
                     <ToggleRow
-                      label="Learn writing style"
-                      description="Analyze your sent emails to match your tone and voice"
+                      label={t("Learn writing style")}
+                      description={t("Analyze your sent emails to match your tone and voice")}
                       checked={aiWritingStyleEnabled}
                       onToggle={async () => {
                         const newVal = !aiWritingStyleEnabled;
@@ -1324,9 +1844,9 @@ export function SettingsPage() {
                     {aiWritingStyleEnabled && (
                       <div className="flex items-center justify-between">
                         <div>
-                          <span className="text-sm text-text-secondary">Writing style profile</span>
+                          <span className="text-sm text-text-secondary">{t("Writing style profile")}</span>
                           <p className="text-xs text-text-tertiary mt-0.5">
-                            Reanalyze your writing style from recent sent emails
+                            {t("Reanalyze your writing style from recent sent emails")}
                           </p>
                         </div>
                         <Button
@@ -1352,44 +1872,24 @@ export function SettingsPage() {
                           disabled={styleAnalyzing}
                           className="bg-bg-tertiary text-text-primary border border-border-primary"
                         >
-                          {styleAnalyzing ? "Analyzing..." : styleAnalyzeDone ? "Done!" : "Reanalyze"}
+                          {styleAnalyzing ? t("Analyzing...") : styleAnalyzeDone ? t("Done!") : t("Reanalyze")}
                         </Button>
                       </div>
                     )}
                   </Section>
 
-                  <Section title="Categories">
-                    <p className="text-xs text-text-tertiary mb-1">
-                      Incoming emails are automatically sorted using rule-based heuristics (Gmail labels, sender domain, headers). When AI is enabled, it refines results for better accuracy.
-                    </p>
+                  <Section title={t("Bundling & Delivery Schedules")}>
                     <p className="text-xs text-text-tertiary mb-3">
-                      Enable auto-archive to skip the inbox for specific categories.
-                    </p>
-                    {(["Updates", "Promotions", "Social", "Newsletters"] as const).map((cat) => (
-                      <ToggleRow
-                        key={cat}
-                        label={`Auto-archive ${cat}`}
-                        description={`Skip inbox for ${cat.toLowerCase()} emails`}
-                        checked={autoArchiveCategories.has(cat)}
-                        onToggle={async () => {
-                          const next = new Set(autoArchiveCategories);
-                          if (next.has(cat)) next.delete(cat);
-                          else next.add(cat);
-                          setAutoArchiveCategories(next);
-                          await setSetting("auto_archive_categories", [...next].join(","));
-                        }}
-                      />
-                    ))}
-                  </Section>
-
-                  <Section title="Bundling & Delivery Schedules">
-                    <p className="text-xs text-text-tertiary mb-3">
-                      Collapse categories into a single row in the inbox. Optionally set a delivery schedule to batch emails.
+                      {t("Collapse categories into a single row in the inbox. Optionally set a delivery schedule to batch emails.")}
                     </p>
                     <BundleSettings />
                   </Section>
                 </>
               )}
+
+              {activeTab === "categories" && <CategoryManager />}
+
+              {activeTab === "automation" && <UnifiedRulesManager />}
 
               {activeTab === "about" && (
                 <>
@@ -1401,92 +1901,8 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+      {showRuleGraph && <PriorityGraphEditor onClose={() => setShowRuleGraph(false)} />}
     </div>
-  );
-}
-
-function SendAsAliasesSection() {
-  const accounts = useAccountStore((s) => s.accounts);
-  const [aliases, setAliases] = useState<SendAsAlias[]>([]);
-
-  useEffect(() => {
-    const activeAccount = accounts.find((a) => a.isActive);
-    if (!activeAccount) return;
-    let cancelled = false;
-    getAliasesForAccount(activeAccount.id).then((dbAliases) => {
-      if (cancelled) return;
-      setAliases(dbAliases.map(mapDbAlias));
-    });
-    return () => { cancelled = true; };
-  }, [accounts]);
-
-  const activeAccount = accounts.find((a) => a.isActive);
-
-  const handleSetDefault = async (alias: SendAsAlias) => {
-    if (!activeAccount) return;
-    await setDefaultAlias(activeAccount.id, alias.id);
-    setAliases((prev) =>
-      prev.map((a) => ({
-        ...a,
-        isDefault: a.id === alias.id,
-      })),
-    );
-  };
-
-  return (
-    <Section title="Send-As Aliases">
-      <p className="text-xs text-text-tertiary mb-3">
-        These aliases are synced from your Gmail settings. You can select which alias to use as the default sender.
-      </p>
-      {aliases.length === 0 ? (
-        <p className="text-sm text-text-tertiary">
-          No aliases found. Aliases are fetched from Gmail on startup.
-        </p>
-      ) : (
-        <div className="space-y-2">
-          {aliases.map((alias) => (
-            <div
-              key={alias.id}
-              className="flex items-center justify-between py-2.5 px-4 bg-bg-secondary rounded-lg"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <Mail size={15} className="text-text-tertiary shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-text-primary truncate">
-                    {alias.displayName ? `${alias.displayName} <${alias.email}>` : alias.email}
-                  </div>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    {alias.isPrimary && (
-                      <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 py-0.5 rounded-full">
-                        Primary
-                      </span>
-                    )}
-                    {alias.isDefault && (
-                      <span className="text-[0.625rem] bg-success/15 text-success px-1.5 py-0.5 rounded-full">
-                        Default
-                      </span>
-                    )}
-                    {alias.verificationStatus !== "accepted" && (
-                      <span className="text-[0.625rem] bg-warning/15 text-warning px-1.5 py-0.5 rounded-full">
-                        {alias.verificationStatus}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              {!alias.isDefault && (
-                <button
-                  onClick={() => handleSetDefault(alias)}
-                  className="text-xs text-accent hover:text-accent-hover transition-colors shrink-0 ml-3"
-                >
-                  Set as default
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </Section>
   );
 }
 
@@ -1494,6 +1910,7 @@ function SyncOfflineSection() {
   const [pendingCount, setPendingCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const t = useT();
 
   const loadCounts = useCallback(async () => {
     const { getPendingOpsCount, getFailedOpsCount } = await import("@/services/db/pendingOperations");
@@ -1528,13 +1945,13 @@ function SyncOfflineSection() {
   };
 
   return (
-    <Section title="Sync & Offline">
+    <Section title={t("Sync & Offline")}>
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-sm text-text-secondary">Pending operations</span>
+            <span className="text-sm text-text-secondary">{t("Pending operations")}</span>
             <p className="text-xs text-text-tertiary mt-0.5">
-              Changes waiting to sync to the server
+              {t("Changes waiting to sync to the server")}
             </p>
           </div>
           <span className="text-sm font-mono text-text-primary">{pendingCount}</span>
@@ -1542,9 +1959,9 @@ function SyncOfflineSection() {
 
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-sm text-text-secondary">Failed operations</span>
+            <span className="text-sm text-text-secondary">{t("Failed operations")}</span>
             <p className="text-xs text-text-tertiary mt-0.5">
-              Changes that could not be synced after multiple retries
+              {t("Changes that could not be synced after multiple retries")}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1556,14 +1973,14 @@ function SyncOfflineSection() {
                   disabled={loading}
                   className="text-xs text-accent hover:text-accent-hover transition-colors disabled:opacity-50"
                 >
-                  Retry
+                  {t("Retry")}
                 </button>
                 <button
                   onClick={handleClearFailed}
                   disabled={loading}
                   className="text-xs text-danger hover:opacity-80 transition-colors disabled:opacity-50"
                 >
-                  Clear
+                  {t("Clear")}
                 </button>
               </>
             )}
@@ -1583,6 +2000,7 @@ function DeveloperTab() {
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [updateCheckDone, setUpdateCheckDone] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const t = useT();
 
   useEffect(() => {
     async function load() {
@@ -1595,7 +2013,7 @@ function DeveloperTab() {
       const edgMatch = /Edg\/(\S+)/.exec(ua);
       const chromeMatch = /Chrome\/(\S+)/.exec(ua);
       const webkitMatch = /AppleWebKit\/(\S+)/.exec(ua);
-      setWebviewVersion(edgMatch?.[1] ?? chromeMatch?.[1] ?? webkitMatch?.[1] ?? "Unknown");
+      setWebviewVersion(edgMatch?.[1] ?? chromeMatch?.[1] ?? webkitMatch?.[1] ?? t("Unknown"));
 
       // Detect platform via Tauri OS plugin (reliable native arch detection)
       const { platform, arch } = await import("@tauri-apps/plugin-os");
@@ -1653,24 +2071,24 @@ function DeveloperTab() {
 
   return (
     <>
-      <Section title="App Info">
-        <InfoRow label="App version" value={appVersion || "..."} />
-        <InfoRow label="Tauri version" value={tauriVersion || "..."} />
-        <InfoRow label="WebView version" value={webviewVersion || "..."} />
-        <InfoRow label="Platform" value={platformLabel} />
+      <Section title={t("App Info")}>
+        <InfoRow label={t("App version")} value={appVersion || "..."} />
+        <InfoRow label={t("Tauri version")} value={tauriVersion || "..."} />
+        <InfoRow label={t("WebView version")} value={webviewVersion || "..."} />
+        <InfoRow label={t("Platform")} value={platformLabel} />
       </Section>
 
-      <Section title="Updates">
+      <Section title={t("Updates")}>
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-sm text-text-secondary">Software updates</span>
+            <span className="text-sm text-text-secondary">{t("Software updates")}</span>
             {updateVersion && (
               <p className="text-xs text-accent mt-0.5">
-                v{updateVersion} available
+                {t("v{version} available", { version: updateVersion })}
               </p>
             )}
             {updateCheckDone && !updateVersion && (
-              <p className="text-xs text-success mt-0.5">Up to date</p>
+              <p className="text-xs text-success mt-0.5">{t("Up to date")}</p>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -1682,7 +2100,7 @@ function DeveloperTab() {
                 onClick={handleInstallUpdate}
                 disabled={installingUpdate}
               >
-                {installingUpdate ? "Updating..." : "Update & Restart"}
+                {installingUpdate ? t("Updating...") : t("Update & Restart")}
               </Button>
             ) : (
               <Button
@@ -1693,19 +2111,19 @@ function DeveloperTab() {
                 disabled={checkingForUpdate}
                 className="bg-bg-tertiary text-text-primary border border-border-primary"
               >
-                {checkingForUpdate ? "Checking..." : "Check for Updates"}
+                {checkingForUpdate ? t("Checking...") : t("Check for Updates")}
               </Button>
             )}
           </div>
         </div>
       </Section>
 
-      <Section title="Developer Tools">
+      <Section title={t("Developer Tools")}>
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-sm text-text-secondary">Open DevTools</span>
+            <span className="text-sm text-text-secondary">{t("Open DevTools")}</span>
             <p className="text-xs text-text-tertiary mt-0.5">
-              Open the WebView developer tools inspector
+              {t("Open the WebView developer tools inspector")}
             </p>
           </div>
           <Button
@@ -1717,7 +2135,7 @@ function DeveloperTab() {
             }}
             className="bg-bg-tertiary text-text-primary border border-border-primary"
           >
-            Open DevTools
+            {t("Open DevTools")}
           </Button>
         </div>
       </Section>
@@ -1727,6 +2145,7 @@ function DeveloperTab() {
 
 function AboutTab() {
   const [appVersion, setAppVersion] = useState("");
+  const t = useT();
 
   useEffect(() => {
     import("@tauri-apps/api/app").then(({ getVersion }) =>
@@ -1741,22 +2160,22 @@ function AboutTab() {
 
   return (
     <>
-      <Section title="Velo Mail">
+      <Section title={t("Velo Mail")}>
         <div className="flex items-center gap-3 mb-2">
           <img src={appIcon} alt="Velo" className="w-12 h-12 rounded-xl" />
           <div>
             <h3 className="text-base font-semibold text-text-primary">Velo</h3>
             <p className="text-sm text-text-tertiary">
-              {appVersion ? `Version ${appVersion}` : "Loading..."}
+              {appVersion ? t("Version {version}", { version: appVersion }) : t("Loading...")}
             </p>
           </div>
         </div>
         <p className="text-sm text-text-secondary leading-relaxed">
-          A fast, open-source desktop email client built with privacy in mind. Your emails stay on your machine — no cloud, no tracking.
+          {t("A fast, open-source desktop email client built with privacy in mind. Your emails stay on your machine — no cloud, no tracking.")}
         </p>
       </Section>
 
-      <Section title="Links">
+      <Section title={t("Links")}>
         <div className="space-y-1">
           <button
             onClick={() => openExternal("https://velomail.app")}
@@ -1764,7 +2183,7 @@ function AboutTab() {
           >
             <Globe size={16} className="text-text-tertiary shrink-0" />
             <div className="min-w-0 flex-1">
-              <span className="text-sm text-text-primary">Website</span>
+              <span className="text-sm text-text-primary">{t("Website")}</span>
               <p className="text-xs text-text-tertiary">velomail.app</p>
             </div>
             <ExternalLink size={14} className="text-text-tertiary shrink-0" />
@@ -1776,7 +2195,7 @@ function AboutTab() {
           >
             <Github size={16} className="text-text-tertiary shrink-0" />
             <div className="min-w-0 flex-1">
-              <span className="text-sm text-text-primary">GitHub Repository</span>
+              <span className="text-sm text-text-primary">{t("GitHub Repository")}</span>
               <p className="text-xs text-text-tertiary">avihaymenahem/velo</p>
             </div>
             <ExternalLink size={14} className="text-text-tertiary shrink-0" />
@@ -1788,7 +2207,7 @@ function AboutTab() {
           >
             <Mail size={16} className="text-text-tertiary shrink-0" />
             <div className="min-w-0 flex-1">
-              <span className="text-sm text-text-primary">Contact</span>
+              <span className="text-sm text-text-primary">{t("Contact")}</span>
               <p className="text-xs text-text-tertiary">info@velomail.app</p>
             </div>
             <ExternalLink size={14} className="text-text-tertiary shrink-0" />
@@ -1796,14 +2215,14 @@ function AboutTab() {
         </div>
       </Section>
 
-      <Section title="License">
+      <Section title={t("License")}>
         <div className="px-4 py-3 bg-bg-secondary rounded-lg">
           <div className="flex items-center gap-2 mb-2">
             <Scale size={15} className="text-text-tertiary" />
             <span className="text-sm font-medium text-text-primary">Apache License 2.0</span>
           </div>
           <p className="text-xs text-text-secondary leading-relaxed mb-3">
-            Licensed under the Apache License, Version 2.0. You may obtain a copy of the License at{" "}
+            {t("Licensed under the Apache License, Version 2.0. You may obtain a copy of the License at")}{" "}
             <button
               onClick={() => openExternal("https://www.apache.org/licenses/LICENSE-2.0")}
               className="text-accent hover:text-accent-hover transition-colors"
@@ -1812,7 +2231,7 @@ function AboutTab() {
             </button>
           </p>
           <p className="text-xs text-text-tertiary leading-relaxed">
-            Copyright 2025 Velo Mail. You may use, distribute, and modify this software under the terms of the Apache 2.0 license. This software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
+            {t("Copyright 2025 Velo Mail. You may use, distribute, and modify this software under the terms of the Apache 2.0 license. This software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.")}
           </p>
         </div>
       </Section>
@@ -1840,6 +2259,7 @@ function ShortcutsTab() {
   const [composeShortcut, setComposeShortcut] = useState(DEFAULT_SHORTCUT);
   const [recordingGlobal, setRecordingGlobal] = useState(false);
   const globalRecorderRef = useRef<HTMLButtonElement | null>(null);
+  const t = useT();
 
   useEffect(() => {
     const current = getCurrentShortcut();
@@ -1894,12 +2314,12 @@ function ShortcutsTab() {
 
   return (
     <>
-      <Section title="Global Shortcut">
+      <Section title={t("Global Shortcut")}>
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-sm text-text-secondary">Quick compose</span>
+            <span className="text-sm text-text-secondary">{t("Quick compose")}</span>
             <p className="text-xs text-text-tertiary mt-0.5">
-              Open compose window from any app
+              {t("Open compose window from any app")}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1917,7 +2337,7 @@ function ShortcutsTab() {
                   : "bg-bg-tertiary text-text-secondary hover:text-text-primary border border-border-primary"
               }`}
             >
-              {recordingGlobal ? "Press keys..." : "Change"}
+              {recordingGlobal ? t("Press keys...") : t("Change")}
             </button>
           </div>
         </div>
@@ -1925,19 +2345,19 @@ function ShortcutsTab() {
 
       <div className="flex items-center justify-between mb-4">
         <p className="text-sm text-text-tertiary">
-          Click a shortcut to rebind it. Press any key or key combination to set.
+          {t("Click a shortcut to rebind it. Press any key or key combination to set.")}
         </p>
         {hasCustom && (
           <button
             onClick={resetAll}
             className="text-xs text-accent hover:text-accent-hover transition-colors shrink-0 ml-4"
           >
-            Reset all
+            {t("Reset all")}
           </button>
         )}
       </div>
       {SHORTCUTS.map((section) => (
-        <Section key={section.category} title={section.category}>
+        <Section key={section.category} title={t(section.category)}>
           <div className="space-y-1">
             {section.items.map((item) => {
               const currentKey = keyMap[item.id] ?? item.keys;
@@ -1950,7 +2370,7 @@ function ShortcutsTab() {
                   className="flex items-center justify-between py-2 px-1"
                 >
                   <span className="text-sm text-text-secondary">
-                    {item.desc}
+                    {t(item.desc)}
                   </span>
                   <div className="flex items-center gap-2 ml-4 shrink-0">
                     <button
@@ -1965,13 +2385,13 @@ function ShortcutsTab() {
                           : "bg-bg-tertiary text-text-tertiary hover:text-text-primary border border-border-primary"
                       }`}
                     >
-                      {isRecording ? "Press key..." : currentKey}
+                      {isRecording ? t("Press key...") : currentKey}
                     </button>
                     {!isDefault && (
                       <button
                         onClick={() => resetKey(item.id)}
                         className="text-xs text-text-tertiary hover:text-text-primary"
-                        title={`Reset to ${defaults[item.id]}`}
+                        title={t("Reset to {key}", { key: defaults[item.id] ?? item.keys })}
                       >
                         ×
                       </button>
@@ -1987,50 +2407,10 @@ function ShortcutsTab() {
   );
 }
 
-function ImapCalDavSection() {
-  const accounts = useAccountStore((s) => s.accounts);
-  const activeAccountId = useAccountStore((s) => s.activeAccountId);
-  const [account, setAccount] = useState<import("@/services/db/accounts").DbAccount | null>(null);
-
-  useEffect(() => {
-    if (!activeAccountId) return;
-    import("@/services/db/accounts").then(({ getAccount }) => {
-      getAccount(activeAccountId).then(setAccount);
-    });
-  }, [activeAccountId]);
-
-  const activeUiAccount = accounts.find((a) => a.id === activeAccountId);
-  const isImap = activeUiAccount?.provider === "imap";
-
-  if (!isImap || !account) return null;
-
-  return (
-    <Section title="Calendar (CalDAV)">
-      <CalDavSettingsInline account={account} onSaved={() => {
-        // Reload account
-        import("@/services/db/accounts").then(({ getAccount }) => {
-          getAccount(account.id).then(setAccount);
-        });
-      }} />
-    </Section>
-  );
-}
-
-function CalDavSettingsInline({ account, onSaved }: { account: import("@/services/db/accounts").DbAccount; onSaved: () => void }) {
-  const [CalDav, setCalDav] = useState<typeof import("@/components/settings/CalDavSettings").CalDavSettings | null>(null);
-
-  useEffect(() => {
-    import("@/components/settings/CalDavSettings").then((m) => setCalDav(() => m.CalDavSettings));
-  }, []);
-
-  if (!CalDav) return <div className="text-xs text-text-tertiary">Loading...</div>;
-
-  return <CalDav account={account} onSaved={onSaved} />;
-}
-
 function SidebarNavEditor() {
   const sidebarNavConfig = useUIStore((s) => s.sidebarNavConfig);
   const setSidebarNavConfig = useUIStore((s) => s.setSidebarNavConfig);
+  const t = useT();
 
   const items: SidebarNavItem[] = (() => {
     if (!sidebarNavConfig) return ALL_NAV_ITEMS.map((i) => ({ id: i.id, visible: true }));
@@ -2072,7 +2452,7 @@ function SidebarNavEditor() {
       items.every((item, i) => item.id === ALL_NAV_ITEMS[i]?.id && item.visible));
 
   return (
-    <Section title="Sidebar">
+    <Section title={t("Sidebar")}>
       <div className="space-y-1">
         {items.map((item, index) => {
           const nav = navLookup.get(item.id);
@@ -2090,7 +2470,7 @@ function SidebarNavEditor() {
                 onClick={() => moveItem(index, -1)}
                 disabled={index === 0}
                 className="p-0.5 rounded text-text-tertiary hover:text-text-primary disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
-                title="Move up"
+                title={t("Move up")}
               >
                 <ChevronUp size={14} />
               </button>
@@ -2098,12 +2478,12 @@ function SidebarNavEditor() {
                 onClick={() => moveItem(index, 1)}
                 disabled={index === items.length - 1}
                 className="p-0.5 rounded text-text-tertiary hover:text-text-primary disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
-                title="Move down"
+                title={t("Move down")}
               >
                 <ChevronDown size={14} />
               </button>
               <Icon size={16} className="shrink-0 ml-1" />
-              <span className="flex-1 truncate">{nav.label}</span>
+              <span className="flex-1 truncate">{t(nav.label)}</span>
               <button
                 onClick={() => toggleItem(index)}
                 disabled={isInbox}
@@ -2114,7 +2494,7 @@ function SidebarNavEditor() {
                       ? "bg-accent cursor-pointer"
                       : "bg-bg-tertiary cursor-pointer"
                 }`}
-                title={isInbox ? "Inbox is always visible" : item.visible ? "Hide" : "Show"}
+                title={isInbox ? t("Inbox is always visible") : item.visible ? t("Hide") : t("Show")}
               >
                 <span
                   className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${
@@ -2132,7 +2512,7 @@ function SidebarNavEditor() {
           className="flex items-center gap-1.5 text-xs text-accent hover:text-accent-hover mt-2 transition-colors"
         >
           <RotateCcw size={12} />
-          Reset to defaults
+          {t("Reset to defaults")}
         </button>
       )}
     </Section>
@@ -2177,6 +2557,7 @@ function BundleSettings() {
   const accounts = useAccountStore((s) => s.accounts);
   const activeAccountId = accounts.find((a) => a.isActive)?.id;
   const [rules, setRules] = useState<Record<string, { bundled: boolean; delivery: boolean; days: number[]; hour: number; minute: number }>>({});
+  const t = useT();
 
   useEffect(() => {
     if (!activeAccountId) return;
@@ -2222,7 +2603,7 @@ function BundleSettings() {
         return (
           <div key={cat} className="py-3 px-4 bg-bg-secondary rounded-lg space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-text-primary">{cat}</span>
+              <span className="text-sm font-medium text-text-primary">{t(cat)}</span>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-1.5 text-xs text-text-secondary">
                   <input
@@ -2231,7 +2612,7 @@ function BundleSettings() {
                     onChange={() => saveRule(cat, { bundled: !(rule?.bundled ?? false) })}
                     className="accent-accent"
                   />
-                  Bundle
+                  {t("Bundle")}
                 </label>
                 <label className="flex items-center gap-1.5 text-xs text-text-secondary">
                   <input
@@ -2240,7 +2621,7 @@ function BundleSettings() {
                     onChange={() => saveRule(cat, { delivery: !(rule?.delivery ?? false) })}
                     className="accent-accent"
                   />
-                  Schedule
+                  {t("Schedule")}
                 </label>
               </div>
             </div>
@@ -2262,12 +2643,12 @@ function BundleSettings() {
                           : "bg-bg-tertiary text-text-tertiary border border-border-primary"
                       }`}
                     >
-                      {name}
+                      {t(name)}
                     </button>
                   ))}
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs text-text-tertiary">at</span>
+                  <span className="text-xs text-text-tertiary">{t("at")}</span>
                   <input
                     type="time"
                     value={`${String(rule.hour).padStart(2, "0")}:${String(rule.minute).padStart(2, "0")}`}

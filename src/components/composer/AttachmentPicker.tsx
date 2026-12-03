@@ -3,10 +3,12 @@ import { Paperclip, X } from "lucide-react";
 import { useComposerStore, type ComposerAttachment } from "@/stores/composerStore";
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { formatFileSize } from "@/utils/fileTypeHelpers";
+import { useT } from "@/i18n";
 
 const MAX_TOTAL_SIZE = 24 * 1024 * 1024; // 24MB
 
 export function AttachmentPicker() {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const attachments = useComposerStore((s) => s.attachments);
   const addAttachment = useComposerStore((s) => s.addAttachment);
@@ -52,10 +54,10 @@ export function AttachmentPicker() {
           type="button"
           onClick={() => inputRef.current?.click()}
           className="flex items-center gap-1 text-xs text-text-tertiary hover:text-text-primary transition-colors py-1"
-          title="Attach files"
+          title={t("Attach files")}
         >
           <Paperclip size={14} />
-          <span>Attach</span>
+          <span>{t("Attach")}</span>
         </button>
 
         {attachments.map((att) => (
@@ -80,7 +82,7 @@ export function AttachmentPicker() {
 
         {attachments.length > 0 && (
           <span className="text-xs text-text-tertiary">
-            {formatFileSize(totalSize)} total
+            {t("{size} total", { size: formatFileSize(totalSize) })}
           </span>
         )}
       </div>

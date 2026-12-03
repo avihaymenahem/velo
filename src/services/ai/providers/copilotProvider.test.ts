@@ -27,6 +27,7 @@ describe("copilotProvider", () => {
         baseURL: "https://models.github.ai/inference",
         defaultHeaders: { "X-GitHub-Api-Version": "2022-11-28" },
         dangerouslyAllowBrowser: true,
+        fetch: expect.any(Function),
       });
     });
   });
@@ -44,14 +45,17 @@ describe("copilotProvider", () => {
       });
 
       expect(result).toBe("Hello!");
-      expect(mockCreate).toHaveBeenCalledWith({
-        model: "openai/gpt-4o-mini",
-        max_tokens: 1024,
-        messages: [
-          { role: "system", content: "You are helpful" },
-          { role: "user", content: "Hi" },
-        ],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        {
+          model: "openai/gpt-4o-mini",
+          max_tokens: 1024,
+          messages: [
+            { role: "system", content: "You are helpful" },
+            { role: "user", content: "Hi" },
+          ],
+        },
+        { signal: undefined },
+      );
     });
 
     it("uses custom maxTokens when provided", async () => {
@@ -68,6 +72,7 @@ describe("copilotProvider", () => {
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({ max_tokens: 2048 }),
+        { signal: undefined },
       );
     });
 

@@ -16,6 +16,11 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 vi.mock("@tauri-apps/plugin-fs", () => ({
   writeFile: vi.fn(),
+  BaseDirectory: { AppData: "appData" },
+}));
+
+vi.mock("@/router", () => ({
+  router: { navigate: vi.fn() },
 }));
 
 import { getEmailProvider } from "@/services/email/providerFactory";

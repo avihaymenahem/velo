@@ -1,9 +1,11 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Sparkles, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { isAiAvailable } from "@/services/ai/providerManager";
-import { summarizeThread } from "@/services/ai/aiService";
+import { summarizeThread, privacyBadgeLabel } from "@/services/ai/aiService";
+import type { DataLevel } from "@/services/ai/llmGateway";
 import { deleteAiCache } from "@/services/db/aiCache";
 import type { DbMessage } from "@/services/db/messages";
+import { useT } from "@/i18n";
 
 interface ThreadSummaryProps {
   threadId: string;
@@ -11,8 +13,16 @@ interface ThreadSummaryProps {
   messages: DbMessage[];
 }
 
+/** Privacy meta of the AI call: what data level was used and how much was masked. */
+export interface AiPrivacyMeta {
+  level: DataLevel;
+  redactionCount: number;
+}
+
 export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryProps) {
+  const t = useT();
   const [summary, setSummary] = useState<string | null>(null);
+  const [meta, setMeta] = useState<AiPrivacyMeta | null>(null);
   const [loading, setLoading] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [available, setAvailable] = useState(false);
@@ -32,10 +42,12 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
     setLoading(true);
     try {
       const result = await summarizeThread(threadId, accountId, messages);
-      setSummary(result);
+      setSummary(result.value);
+      setMeta(result.level ? { level: result.level, redactionCount: result.redactionCount } : null);
     } catch (err) {
       console.error("Failed to summarize thread:", err);
       setSummary(null);
+      setMeta(null);
     } finally {
       loadingRef.current = false;
       setLoading(false);
@@ -51,10 +63,12 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
   const handleRefresh = useCallback(async () => {
     await deleteAiCache(accountId, threadId, "summary");
     setSummary(null);
+    setMeta(null);
     setLoading(true);
     try {
       const result = await summarizeThread(threadId, accountId, messages);
-      setSummary(result);
+      setSummary(result.value);
+      setMeta(result.level ? { level: result.level, redactionCount: result.redactionCount } : null);
     } catch (err) {
       console.error("Failed to refresh summary:", err);
     } finally {
@@ -71,7 +85,12 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
         className="flex items-center gap-2 w-full text-left"
       >
         <Sparkles size={14} className="text-accent shrink-0" />
-        <span className="text-xs font-medium text-accent flex-1">AI Summary</span>
+        <span className="text-xs font-medium text-accent flex-1">{t("AI Summary")}</span>
+        {meta && (
+          <span className="text-[0.625rem] px-1.5 py-0.5 rounded-full bg-accent/10 text-accent border border-accent/20 shrink-0">
+            {privacyBadgeLabel(meta.level, meta.redactionCount, t)}
+          </span>
+        )}
         {summary && (
           <span
             role="button"
@@ -79,7 +98,7 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
             onClick={(e) => { e.stopPropagation(); handleRefresh(); }}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); handleRefresh(); } }}
             className="p-0.5 text-text-tertiary hover:text-accent transition-colors cursor-pointer"
-            title="Refresh summary"
+            title={t("Refresh summary")}
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
           </span>
@@ -91,7 +110,7 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
           {loading && !summary && (
             <div className="flex items-center gap-2 text-text-tertiary">
               <div className="w-3 h-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
-              <span className="text-xs">Generating summary...</span>
+              <span className="text-xs">{t("Generating summary...")}</span>
             </div>
           )}
           {summary && <p className="text-xs leading-relaxed">{summary}</p>}

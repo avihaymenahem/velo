@@ -1,4 +1,5 @@
 import { DateTimePickerDialog } from "@/components/ui/DateTimePickerDialog";
+import { useT } from "@/i18n";
 
 interface SnoozeDialogProps {
   isOpen?: boolean;
@@ -45,16 +46,17 @@ function getSnoozePresets(): { label: string; timestamp: number }[] {
 }
 
 export function SnoozeDialog({ isOpen = true, onSnooze, onClose }: SnoozeDialogProps) {
-  const presets = getSnoozePresets();
+  const t = useT();
+  const presets = getSnoozePresets().map((p) => ({ ...p, label: t(p.label) }));
 
   return (
     <DateTimePickerDialog
       isOpen={isOpen}
       onClose={onClose}
-      title="Snooze until..."
+      title={t("Snooze until...")}
       presets={presets}
       onSelect={onSnooze}
-      submitLabel="Snooze"
+      submitLabel={t("Snooze")}
     />
   );
 }

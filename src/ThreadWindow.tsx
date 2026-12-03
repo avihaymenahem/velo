@@ -12,8 +12,10 @@ import { getThreadById, getThreadLabelIds } from "./services/db/threads";
 import { getThemeById, COLOR_THEMES } from "./constants/themes";
 import type { ColorThemeId } from "./constants/themes";
 import type { Thread } from "./stores/threadStore";
+import { useI18nStore, useT } from "@/i18n";
 
 export default function ThreadWindow() {
+  const t = useT();
   const { setTheme, setFontScale, setColorTheme } = useUIStore();
   const { setAccounts } = useAccountStore();
   const [thread, setThread] = useState<Thread | null>(null);
@@ -34,6 +36,12 @@ export default function ThreadWindow() {
     async function init() {
       try {
         await runMigrations();
+
+        // Restore app language
+        const savedLanguage = await getSetting("language");
+        if (savedLanguage === "en" || savedLanguage === "zh-CN") {
+          useI18nStore.getState().setLanguage(savedLanguage);
+        }
 
         // Restore theme
         const savedTheme = await getSetting("theme");
@@ -170,7 +178,7 @@ export default function ThreadWindow() {
   if (loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary text-text-secondary">
-        <span className="text-sm">Loading thread...</span>
+        <span className="text-sm">{t("Loading thread...")}</span>
       </div>
     );
   }
@@ -178,7 +186,7 @@ export default function ThreadWindow() {
   if (error || !thread) {
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary text-text-secondary">
-        <span className="text-sm">{error ?? "Thread not found"}</span>
+        <span className="text-sm">{t(error ?? "Thread not found")}</span>
       </div>
     );
   }

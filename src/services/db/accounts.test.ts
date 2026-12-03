@@ -172,6 +172,7 @@ describe("accounts", () => {
         "enc:my-app-password", // encrypted
         null, // imap_username
         0, // accept_invalid_certs
+        0, // is_shared
       ]);
     });
 
@@ -252,9 +253,14 @@ describe("accounts", () => {
 
       await deleteAccount("acc-1");
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
-      expect(sql).toContain("DELETE FROM accounts");
-      expect(params).toEqual(["acc-1"]);
+      const lastCall = mockExecute.mock.calls[mockExecute.mock.calls.length - 1] as [string, unknown[]];
+      expect(lastCall[0]).toContain("DELETE FROM accounts");
+      expect(lastCall[1]).toEqual(["acc-1"]);
+      // Dependants are cleared first: no foreign keys on this connection.
+      const touched = mockExecute.mock.calls.map(([sql]) => sql as string);
+      expect(touched.some((sql) => /DELETE FROM calendar_events/.test(sql))).toBe(true);
+      expect(touched.some((sql) => /DELETE FROM calendars/.test(sql))).toBe(true);
+      expect(touched.some((sql) => /DELETE FROM send_as_aliases/.test(sql))).toBe(true);
     });
   });
 

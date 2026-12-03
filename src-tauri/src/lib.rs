@@ -7,6 +7,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 
 mod commands;
+mod db;
 mod imap;
 mod oauth;
 mod smtp;
@@ -77,7 +78,6 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -93,6 +93,13 @@ pub fn run() {
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,
+            db::db_select,
+            db::db_execute,
+            db::db_transaction_begin,
+            db::db_transaction_execute,
+            db::db_transaction_select,
+            db::db_transaction_commit,
+            db::db_transaction_rollback,
             commands::imap_test_connection,
             commands::imap_list_folders,
             commands::imap_fetch_messages,
@@ -110,6 +117,9 @@ pub fn run() {
             commands::imap_sync_folder,
             commands::imap_raw_fetch_diagnostic,
             commands::imap_delta_check,
+            commands::imap_fetch_flag_updates,
+            commands::imap_start_watch,
+            commands::imap_stop_watch,
             commands::smtp_send_email,
             commands::smtp_test_connection,
         ])
@@ -126,6 +136,26 @@ pub fn run() {
                         .level_for("sqlx::query", log::LevelFilter::Warn)
                         .build(),
                 )?;
+            }
+
+            // Initialise the SQLite writer/reader pools (single-writer WAL).
+            let db_state = db::init(app.handle())?;
+            app.manage(db_state);
+
+            // Registry of IMAP IDLE watcher tasks (see imap/idle.rs).
+            app.manage(imap::idle::Watchers::default());
+
+            // Reclaim transactions left pinned by a dropped/hung frontend call even
+            // when no new commands arrive, so the single writer can never wedge.
+            {
+                let handle = app.handle().clone();
+                let _ = tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        let state = handle.state::<db::DbState>();
+                        db::sweep_stale(state.inner()).await;
+                    }
+                });
             }
 
             #[cfg(not(target_os = "linux"))]

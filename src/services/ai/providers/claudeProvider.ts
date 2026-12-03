@@ -1,9 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { AiProviderClient, AiCompletionRequest } from "../types";
 import { createProviderFactory } from "../providerFactory";
+import { proxyFetch } from "@/services/network/proxyManager";
 
 const factory = createProviderFactory(
-  (apiKey) => new Anthropic({ apiKey, dangerouslyAllowBrowser: true }),
+  (apiKey) =>
+    new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: proxyFetch }),
 );
 
 export function createClaudeProvider(apiKey: string, model: string): AiProviderClient {
@@ -11,12 +13,15 @@ export function createClaudeProvider(apiKey: string, model: string): AiProviderC
 
   return {
     async complete(req: AiCompletionRequest): Promise<string> {
-      const response = await client.messages.create({
-        model,
-        max_tokens: req.maxTokens ?? 1024,
-        system: req.systemPrompt,
-        messages: [{ role: "user", content: req.userContent }],
-      });
+      const response = await client.messages.create(
+        {
+          model,
+          max_tokens: req.maxTokens ?? 1024,
+          system: req.systemPrompt,
+          messages: [{ role: "user", content: req.userContent }],
+        },
+        { signal: req.signal },
+      );
 
       const textBlock = response.content.find((b) => b.type === "text");
       return textBlock?.text ?? "";

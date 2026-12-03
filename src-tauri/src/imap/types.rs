@@ -102,4 +102,22 @@ pub struct DeltaCheckResult {
     pub uidvalidity: u32,
     pub new_uids: Vec<u32>,
     pub uidvalidity_changed: bool,
+    pub exists: u32,
+    pub highest_modseq: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlagUpdate {
+    pub uid: u32,
+    pub is_read: bool,
+    pub is_starred: bool,
+    pub is_draft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlagUpdateResult {
+    pub folder: String,
+    pub updates: Vec<FlagUpdate>,
+    pub highest_modseq: Option<u64>,
+    pub condstore_supported: bool,
 }

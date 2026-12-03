@@ -39,7 +39,7 @@ Velo follows a **three-layer architecture** with clear separation of concerns.
 ## Data Flow
 
 1. **Sync** -- Background sync every 60s. Gmail accounts use Gmail History API (delta sync, falls back to full sync if history expires ~30 days). IMAP accounts use UIDVALIDITY/last_uid tracking for efficient delta sync.
-2. **Storage** -- All messages, threads, labels, contacts, calendar events, and AI results stored in local SQLite (34 tables) with FTS5 full-text indexing.
+2. **Storage** -- All messages, threads, labels, contacts, calendar events, and AI results stored in local SQLite (40 tables) with FTS5 full-text indexing.
 3. **State** -- Eight Zustand stores manage UI state. No middleware, no persistence needed -- ephemeral state rebuilds from SQLite on startup.
 4. **Rendering** -- Email HTML is sanitized with DOMPurify and rendered in sandboxed iframes. Remote images blocked by default.
 5. **Background services** -- Seven interval checkers run continuously: sync (60s), snooze (60s), scheduled send (60s), follow-up reminders (60s), newsletter bundles (60s), offline queue processor (30s), and attachment pre-cache (15min).
@@ -50,19 +50,20 @@ Velo follows a **three-layer architecture** with clear separation of concerns.
 ```
 velo/
 ├── src/
-│   ├── components/           # React components (14 groups, ~94 files)
+│   ├── components/           # React components (14 groups, ~100 files)
 │   │   ├── layout/           # Sidebar, EmailList, ReadingPane, TitleBar
 │   │   ├── email/            # ThreadView, MessageItem, EmailRenderer,
 │   │   │                     # ContactSidebar, SmartReplySuggestions,
 │   │   │                     # InlineReply, ThreadSummary, FollowUpDialog,
 │   │   │                     # AuthBadge, AuthWarningBanner, PhishingBanner,
-│   │   │                     # LinkConfirmDialog, CategoryTabs
+│   │   │                     # LinkConfirmDialog, CategoryTabs, DigestCard
 │   │   ├── composer/         # Composer, AddressInput, EditorToolbar,
 │   │   │                     # AiAssistPanel, ScheduleSendDialog, FromSelector
 │   │   ├── search/           # CommandPalette, SearchBar, ShortcutsHelp, AskInbox
 │   │   ├── settings/         # SettingsPage, FilterEditor, LabelEditor,
 │   │   │                     # SubscriptionManager, ContactEditor,
-│   │   │                     # QuickStepEditor, SmartFolderEditor
+│   │   │                     # QuickStepEditor, SmartFolderEditor,
+│   │   │                     # AiPrivacySettings (AI data privacy panel)
 │   │   ├── accounts/         # AddAccount, AddImapAccount, AccountSwitcher, SetupClientId
 │   │   ├── calendar/         # CalendarPage, MonthView, WeekView, DayView,
 │   │   │                     # EventCard, EventCreateModal
@@ -73,22 +74,26 @@ velo/
 │   │   │                     # HelpCard, HelpCardGrid, HelpTooltip
 │   │   ├── labels/           # LabelForm
 │   │   ├── dnd/              # DndProvider (drag threads → sidebar labels)
-│   │   └── ui/               # EmptyState, Skeleton, ContextMenu, OfflineBanner, illustrations/
+│   │   └── ui/               # EmptyState, Skeleton, ContextMenu, OfflineBanner, ImapFetchRangeBanner, illustrations/
 │   ├── services/             # Business logic layer
-│   │   ├── db/               # SQLite queries (29 files), migrations, FTS5
+│   │   ├── db/               # SQLite queries (34 files), migrations, FTS5
 │   │   ├── email/            # EmailProvider abstraction, providerFactory,
 │   │   │                     # gmailProvider, imapSmtpProvider
 │   │   ├── gmail/            # GmailClient, tokenManager, syncManager
 │   │   ├── imap/             # IMAP sync, folder mapper, auto-discovery,
 │   │   │                     # config builder, Tauri command wrappers
 │   │   ├── threading/        # JWZ threading engine for IMAP conversations
-│   │   ├── ai/               # AI service, 3 providers, categorization, Ask Inbox,
+│   │   ├── ai/               # AI service, providers (incl. custom OpenAI-compatible
+│   │   │                     # and local Jet decision provider), categorization,
+│   │   │                     # prioritization, Ask Inbox,
 │   │   │                     # writing style analysis, auto-drafts, task extraction
 │   │   ├── google/           # Google Calendar API
 │   │   ├── composer/         # Draft auto-save
 │   │   ├── search/           # Query parser, SQL builder
 │   │   ├── filters/          # Auto-apply filter engine
 │   │   ├── categorization/   # Rule-based categorization engine
+│   │   ├── priority/         # Rule-based priority fast path, AI batch manager,
+│   │   │                     # daily digest
 │   │   ├── snooze/           # Snooze & scheduled send checkers
 │   │   ├── followup/         # Follow-up reminder checker
 │   │   ├── bundles/          # Newsletter bundle manager
@@ -147,21 +152,22 @@ All business logic lives in `src/services/` as plain async functions (except `Gm
 
 | Service | Description |
 |---------|-------------|
-| `db/` | SQLite queries (29 files), migrations, FTS5 search |
-| `email/` | EmailProvider abstraction, provider factory, Gmail/IMAP adapters |
+| `db/` | SQLite queries (34 files), migrations, FTS5 search |
+| `email/` | EmailProvider abstraction, provider factory, Gmail/IMAP adapters. IMAP adapter implements move semantics: server move + local row delete (delta sync re-imports the copy under its new UID); `addLabel` maps folder labels to real moves, `removeLabel` is a no-op |
 | `gmail/` | Gmail client, token management, sync engine |
-| `imap/` | IMAP sync, folder-to-label mapping, auto-discovery, Tauri command wrappers |
+| `imap/` | IMAP sync, folder-to-label mapping with sync-priority tiers (INBOX first, streamed per-folder delta commits), lazy on-demand folder sync (`lazySync.ts`, `syncImapFolderNow`), AI auto-filing into folder labels (`autoFileService.ts`, local labels only), auto-discovery + Chinese provider quick-pick presets (`providerPresets`), login error hints (`errorHints.ts`), Tauri command wrappers |
 | `threading/` | JWZ threading algorithm for IMAP message grouping |
-| `ai/` | AI service with 3 providers (selectable models), categorization, Ask Inbox, writing style analysis, auto-drafts, task extraction |
+| `ai/` | AI service with built-in providers plus custom OpenAI-compatible provider (selectable models; magpie-gateway preset with model-list fetching) and a separate local Jet decision provider (`jet-0.6b`) for fast categorization, priority triage and smart-label matching with cloud fallback, daily digest, Ask Inbox, writing style analysis, auto-drafts, task extraction |
 | `google/` | Google Calendar API |
 | `composer/` | Draft auto-save (3s debounce) |
 | `search/` | Gmail-style query parser, SQL builder |
 | `filters/` | Auto-apply filter engine (AND logic) |
 | `categorization/` | Rule-based categorization before AI fallback |
+| `priority/` | Rule-based priority fast path (VIP/bulk/frequent) and AI batch prioritization manager |
 | `snooze/` | Snooze & scheduled send background checkers |
 | `followup/` | Follow-up reminder checker |
 | `bundles/` | Newsletter bundling with delivery schedules |
-| `notifications/` | OS notifications with VIP filtering |
+| `notifications/` | OS notifications with VIP filtering, priority-gated (urgent/action only) |
 | `contacts/` | Gravatar integration |
 | `attachments/` | Local attachment caching, pre-cache recent attachments |
 | `unsubscribe/` | One-click unsubscribe (RFC 8058) |
@@ -190,9 +196,9 @@ Nine Zustand stores manage ephemeral UI state:
 
 ## Database
 
-SQLite via Tauri SQL plugin. 19 migrations, 35 tables total.
+SQLite via Tauri SQL plugin. 29 migrations, 40 tables total.
 
-Key tables: `accounts` (with `provider`, IMAP/SMTP fields), `messages` (with FTS5 index, `auth_results`, IMAP headers, `imap_uid`, `imap_folder`), `threads` (with `is_pinned`, `is_muted`), `thread_labels`, `labels` (with `imap_folder_path`, `imap_special_use`), `contacts`, `attachments` (with `imap_part_id`), `filter_rules`, `scheduled_emails`, `templates`, `signatures`, `image_allowlist`, `settings`, `ai_cache`, `thread_categories`, `calendar_events`, `follow_up_reminders`, `notification_vips`, `unsubscribe_actions`, `bundle_rules`, `bundled_threads`, `send_as_aliases`, `smart_folders`, `link_scan_results`, `phishing_allowlist`, `quick_steps`, `folder_sync_state` (IMAP sync tracking), `pending_operations` (offline action queue), `local_drafts` (offline draft persistence), `writing_style_profiles` (AI writing style per account), `tasks` (full task management with priorities, subtasks, recurrence), `task_tags` (custom task tag colors), `smart_label_rules` (AI-powered auto-labeling rules).
+Key tables: `accounts` (with `provider`, IMAP/SMTP fields), `messages` (with FTS5 index, `auth_results`, IMAP headers, `imap_uid`, `imap_folder`), `threads` (with `is_pinned`, `is_muted`), `thread_labels`, `labels` (with `imap_folder_path`, `imap_special_use`), `contacts`, `attachments` (with `imap_part_id`), `filter_rules`, `scheduled_emails`, `templates`, `signatures`, `image_allowlist`, `settings`, `ai_cache`, `ai_audit_log` (outbound AI call audit — feature, data level, redaction count, destination; no content), `thread_categories`, `thread_priorities` (urgent/action/fyi/low with manual-override flag), `sender_priority_overrides` (per-sender default priority for auto-prioritization; checked before all rules including VIP), `calendar_events`, `follow_up_reminders`, `notification_vips`, `unsubscribe_actions`, `bundle_rules`, `bundled_threads`, `send_as_aliases`, `smart_folders`, `link_scan_results`, `phishing_allowlist`, `quick_steps`, `folder_sync_state` (IMAP sync tracking), `pending_operations` (offline action queue), `local_drafts` (offline draft persistence), `writing_style_profiles` (AI writing style per account), `tasks` (full task management with priorities, subtasks, recurrence), `task_tags` (custom task tag colors), `smart_label_rules` (AI-powered auto-labeling rules).
 
 ## Startup Sequence
 

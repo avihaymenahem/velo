@@ -2,9 +2,10 @@ import { useState, useCallback, useEffect } from "react";
 import { Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
-import { discoverCalDavSettings, testCalDavConnection } from "@/services/calendar/autoDiscovery";
+import { discoverCalDavSettings, testCalDavConnection, normalizeCalDavUrl, INVALID_CALDAV_URL_MESSAGE, suggestCalDavUrlForImapHost } from "@/services/calendar/autoDiscovery";
 import { updateAccountCalDav, type DbAccount } from "@/services/db/accounts";
 import { removeCalendarProvider } from "@/services/calendar/providerFactory";
+import { useT } from "@/i18n";
 
 interface CalDavSettingsProps {
   account: DbAccount;
@@ -19,6 +20,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [discovered, setDiscovered] = useState(false);
+  const t = useT();
 
   // Auto-discover on mount if not already configured
   useEffect(() => {
@@ -27,10 +29,17 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
       discoverCalDavSettings(account.email).then((result) => {
         if (result.caldavUrl) {
           setCaldavUrl(result.caldavUrl);
+          return;
+        }
+        // NetEase Enterprise Mail and similar providers use custom mail
+        // domains with region-specific CalDAV hosts — infer from the IMAP host.
+        const suggested = suggestCalDavUrlForImapHost(account.imap_host);
+        if (suggested) {
+          setCaldavUrl(suggested);
         }
       });
     }
-  }, [account.email, account.caldav_url, discovered]);
+  }, [account.email, account.caldav_url, account.imap_host, discovered]);
 
   const handleTest = useCallback(async () => {
     setTesting(true);
@@ -41,10 +50,15 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
   }, [caldavUrl, username, password]);
 
   const handleSave = useCallback(async () => {
+    const serverUrl = normalizeCalDavUrl(caldavUrl);
+    if (!serverUrl) {
+      setTestResult({ success: false, message: t(INVALID_CALDAV_URL_MESSAGE) });
+      return;
+    }
     setSaving(true);
     try {
       await updateAccountCalDav(account.id, {
-        caldavUrl,
+        caldavUrl: serverUrl,
         caldavUsername: username,
         caldavPassword: password,
         calendarProvider: "caldav",
@@ -56,7 +70,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
     } finally {
       setSaving(false);
     }
-  }, [account.id, caldavUrl, username, password, onSaved]);
+  }, [account.id, caldavUrl, username, password, onSaved, t]);
 
   const handleRemove = useCallback(async () => {
     setSaving(true);
@@ -83,17 +97,17 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h4 className="text-sm font-medium text-text-primary">Calendar (CalDAV)</h4>
+        <h4 className="text-sm font-medium text-text-primary">{t("Calendar (CalDAV)")}</h4>
         {isConfigured && (
-          <span className="text-xs text-success font-medium">Connected</span>
+          <span className="text-xs text-success font-medium">{t("Connected")}</span>
         )}
       </div>
       <p className="text-xs text-text-tertiary">
-        Connect a CalDAV calendar server to enable calendar features for this IMAP account.
+        {t("Connect a CalDAV calendar server to enable calendar features for this IMAP account.")}
       </p>
 
       <TextField
-        label="CalDAV Server URL"
+        label={t("CalDAV Server URL")}
         type="url"
         value={caldavUrl}
         onChange={(e) => setCaldavUrl(e.target.value)}
@@ -101,7 +115,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
       />
 
       <TextField
-        label="Username"
+        label={t("Username")}
         type="text"
         value={username}
         onChange={(e) => setUsername(e.target.value)}
@@ -109,11 +123,11 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
       />
 
       <TextField
-        label="Password / App Password"
+        label={t("Password / App Password")}
         type="password"
         value={password}
         onChange={(e) => setPassword(e.target.value)}
-        placeholder="App-specific password"
+        placeholder={t("App-specific password")}
       />
 
       {testResult && (
@@ -131,7 +145,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
           disabled={testing || !caldavUrl || !password}
         >
           {testing && <Loader2 size={14} className="animate-spin" />}
-          {testing ? "Testing..." : "Test Connection"}
+          {testing ? t("Testing...") : t("Test Connection")}
         </Button>
 
         <Button
@@ -140,7 +154,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
           onClick={handleSave}
           disabled={saving || !caldavUrl || !password}
         >
-          {saving ? "Saving..." : "Save"}
+          {saving ? t("Saving...") : t("Save")}
         </Button>
 
         {isConfigured && (
@@ -150,7 +164,7 @@ export function CalDavSettings({ account, onSaved }: CalDavSettingsProps) {
             onClick={handleRemove}
             disabled={saving}
           >
-            Remove
+            {t("Remove")}
           </Button>
         )}
       </div>

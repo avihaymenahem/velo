@@ -1,46 +1,80 @@
+import type { DbCalendar } from "@/services/db/calendars";
 import type { DbCalendarEvent } from "@/services/db/calendarEvents";
+import { useT } from "@/i18n";
+import { calendarColor, calendarColorAlpha } from "./colors";
 
 interface EventCardProps {
   event: DbCalendarEvent;
-  compact?: boolean;
-  onClick?: () => void;
+  calendar?: DbCalendar;
+  onClick?: (event: DbCalendarEvent) => void;
 }
 
-export function EventCard({ event, compact, onClick }: EventCardProps) {
-  const startDate = new Date(event.start_time * 1000);
-  const timeStr = event.is_all_day
-    ? "All day"
-    : startDate.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-
-  if (compact) {
-    return (
-      <button
-        onClick={onClick}
-        className="w-full text-left text-[0.625rem] px-1 py-0.5 rounded bg-accent/10 text-accent truncate hover:bg-accent/20 transition-colors"
-        title={event.summary ?? "Event"}
-      >
-        {event.summary ?? "Event"}
-      </button>
-    );
-  }
+export function EventCard({ event, calendar, onClick }: EventCardProps) {
+  const t = useT();
+  const color = calendarColor(calendar?.color);
+  const start = new Date(event.start_time * 1000);
+  const timeLabel = event.is_all_day
+    ? t("All day")
+    : `${start.getHours().toString().padStart(2, "0")}:${start
+        .getMinutes()
+        .toString()
+        .padStart(2, "0")}`;
 
   return (
     <button
-      onClick={onClick}
-      className="w-full text-left px-3 py-2 rounded-md border border-border-secondary hover:bg-bg-hover transition-colors"
+      type="button"
+      className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded text-left text-xs truncate transition-transform hover:scale-[1.02]"
+      style={{
+        backgroundColor: calendarColorAlpha(calendar?.color, 0.12),
+        color,
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.(event);
+      }}
+      title={`${timeLabel} ${event.summary}`}
     >
-      <div className="flex items-start gap-2">
-        <div className="w-1 h-full min-h-[24px] rounded-full bg-accent shrink-0" />
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-text-primary truncate">
-            {event.summary ?? "(No title)"}
-          </div>
-          <div className="text-xs text-text-tertiary mt-0.5">
-            {timeStr}
-            {event.location && ` · ${event.location}`}
-          </div>
-        </div>
-      </div>
+      {!event.is_all_day && (
+        <span className="font-medium tabular-nums shrink-0">{timeLabel}</span>
+      )}
+      <span className="truncate">{event.summary}</span>
+      {event.rrule && (
+        <span
+          className="shrink-0 ml-auto w-1.5 h-1.5 rounded-full"
+          style={{ backgroundColor: color }}
+          title={t("Repeats")}
+        />
+      )}
+    </button>
+  );
+}
+
+export function EventCardFull({ event, calendar, onClick }: EventCardProps) {
+  const t = useT();
+  const color = calendarColor(calendar?.color);
+  const start = new Date(event.start_time * 1000);
+  const end = new Date(event.end_time * 1000);
+  const fmt = (d: Date) =>
+    `${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
+  const timeLabel = event.is_all_day ? t("All day") : `${fmt(start)} – ${fmt(end)}`;
+
+  return (
+    <button
+      type="button"
+      className="w-full flex items-start gap-2 px-2 py-1.5 rounded text-left transition-colors hover:bg-bg-hover"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.(event);
+      }}
+    >
+      <span className="w-2 h-2 rounded-full mt-1 shrink-0" style={{ backgroundColor: color }} />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm text-text-primary truncate">{event.summary}</span>
+        <span className="block text-xs text-text-tertiary">
+          {timeLabel}
+          {event.location ? ` · ${event.location}` : ""}
+        </span>
+      </span>
     </button>
   );
 }

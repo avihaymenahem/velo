@@ -1,4 +1,7 @@
-use async_imap::{types::Flag, Authenticator, Client, Session};
+use async_imap::{
+    types::{Flag, Mailbox},
+    Authenticator, Client, Session,
+};
 use base64::Engine;
 use futures::StreamExt;
 use mail_parser::{MessageParser, MimeHeaders};
@@ -140,7 +143,7 @@ fn build_tls_connector(accept_invalid_certs: bool) -> Result<native_tls::TlsConn
 
 // ---------- Public API ----------
 
-type ImapSession = Session<ImapStream>;
+pub(crate) type ImapSession = Session<ImapStream>;
 
 /// Establish an IMAP connection and authenticate.
 ///
@@ -201,8 +204,9 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<ImapFolder>, 
             .map(|(_, last)| last.to_string())
             .unwrap_or_else(|| path.clone());
 
-        // Detect special-use from attributes (RFC 6154)
-        let special_use = detect_special_use(name);
+        // Detect special-use from attributes (RFC 6154), falling back to
+        // name heuristics on the decoded path (English/French/Chinese)
+        let special_use = detect_special_use(name, &path, &delimiter);
 
         // Get message counts via STATUS — use raw_path for IMAP commands
         let (exists, unseen) = match tokio::time::timeout(
@@ -233,10 +237,7 @@ pub async fn fetch_messages(
     folder: &str,
     uid_range: &str,
 ) -> Result<ImapFetchResult, String> {
-    let mailbox = tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
-        .await
-        .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
+    let mailbox = select_mailbox(session, folder).await?;
 
     let folder_status = ImapFolderStatus {
         uidvalidity: mailbox.uid_validity.unwrap_or(0),
@@ -377,7 +378,10 @@ pub async fn fetch_new_uids(
         .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
         .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
 
-    let query = format!("{}:*", last_uid + 1);
+    // Explicit `UID` search key — some servers (e.g. NetEase enterprise IMAP)
+    // misread a bare sequence-set in `UID SEARCH n:*` as message sequence
+    // numbers instead of UIDs and return nothing (RFC 3501 §6.4.4/§6.4.8).
+    let query = format!("UID {}:*", last_uid + 1);
     let uids = tokio::time::timeout(IMAP_SEARCH_TIMEOUT, session.uid_search(&query))
         .await
         .map_err(|_| format!("UID SEARCH timed out after {}s — check your server settings or network connection", IMAP_SEARCH_TIMEOUT.as_secs()))?
@@ -677,6 +681,26 @@ pub async fn fetch_raw_message(
     Ok(String::from_utf8_lossy(raw).to_string())
 }
 
+/// SELECT a mailbox preferring CONDSTORE (RFC 7162) so the returned
+/// `Mailbox` carries `highest_modseq`. Falls back to a plain SELECT when the
+/// server rejects the `(CONDSTORE)` parameter (older servers return BAD/NO).
+async fn select_mailbox(session: &mut ImapSession, folder: &str) -> Result<Mailbox, String> {
+    match tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select_condstore(folder)).await {
+        Ok(Ok(m)) => Ok(m),
+        Ok(Err(e)) => {
+            log::debug!("CONDSTORE SELECT {folder} unsupported ({e}); falling back to plain SELECT");
+            tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
+                .await
+                .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
+                .map_err(|e| format!("SELECT {folder} failed: {e}"))
+        }
+        Err(_) => Err(format!(
+            "SELECT {folder} timed out after {}s — check your server settings or network connection",
+            IMAP_CMD_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// Check multiple folders for new UIDs in a single IMAP session.
 ///
 /// For each folder: SELECT, compare UIDVALIDITY, UID SEARCH for new messages.
@@ -689,19 +713,17 @@ pub async fn delta_check_folders(
     let mut results = Vec::with_capacity(folders.len());
 
     for req in folders {
-        let mailbox = match tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(&req.folder)).await {
-            Ok(Ok(m)) => m,
-            Ok(Err(e)) => {
-                log::warn!("delta_check: SELECT {} failed: {e}", req.folder);
-                continue;
-            }
-            Err(_) => {
-                log::warn!("delta_check: SELECT {} timed out after {}s", req.folder, IMAP_CMD_TIMEOUT.as_secs());
+        let mailbox = match select_mailbox(session, &req.folder).await {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("delta_check: {}", e);
                 continue;
             }
         };
 
         let current_uidvalidity = mailbox.uid_validity.unwrap_or(0);
+        let highest_modseq = mailbox.highest_modseq;
+        let exists = mailbox.exists;
         let uidvalidity_changed = req.uidvalidity != 0 && current_uidvalidity != req.uidvalidity;
 
         if uidvalidity_changed {
@@ -710,12 +732,17 @@ pub async fn delta_check_folders(
                 uidvalidity: current_uidvalidity,
                 new_uids: vec![],
                 uidvalidity_changed: true,
+                exists,
+                highest_modseq,
             });
             continue;
         }
 
-        // UID SEARCH for messages newer than last_uid
-        let query = format!("{}:*", req.last_uid + 1);
+        // UID SEARCH for messages newer than last_uid.
+        // Explicit `UID` search key — some servers (e.g. NetEase enterprise IMAP)
+        // misread a bare sequence-set in `UID SEARCH n:*` as message sequence
+        // numbers instead of UIDs and return nothing (RFC 3501 §6.4.4/§6.4.8).
+        let query = format!("UID {}:*", req.last_uid + 1);
         let new_uids = match tokio::time::timeout(IMAP_SEARCH_TIMEOUT, session.uid_search(&query)).await {
             Ok(Ok(uids)) => {
                 let mut result: Vec<u32> = uids.into_iter().filter(|&u| u > req.last_uid).collect();
@@ -732,15 +759,111 @@ pub async fn delta_check_folders(
             }
         };
 
+        if !new_uids.is_empty() {
+            log::info!(
+                "IMAP delta_check {}: {} new UID(s) after {}",
+                req.folder,
+                new_uids.len(),
+                req.last_uid
+            );
+        }
+
         results.push(DeltaCheckResult {
             folder: req.folder.clone(),
             uidvalidity: current_uidvalidity,
             new_uids,
             uidvalidity_changed: false,
+            exists,
+            highest_modseq,
         });
     }
 
+    // Always log the batch outcome so a server silently returning nothing
+    // stays visible in Velo.log instead of looking like "no new mail".
+    let total_new: usize = results.iter().map(|r| r.new_uids.len()).sum();
+    log::info!(
+        "IMAP delta check: {} folder(s) checked, {} new UID(s) total",
+        folders.len(),
+        total_new
+    );
+
     Ok(results)
+}
+
+/// Fetch flag changes since `since_modseq` using CONDSTORE (RFC 4551/7162).
+///
+/// Sends `UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE <modseq>)` so the server only
+/// returns messages whose flags (Seen/Flagged/Draft) changed after `modseq`.
+/// When the server does not report HIGHESTMODSEQ (CONDSTORE unsupported) it
+/// returns `condstore_supported: false` and no updates, letting the caller fall
+/// back gracefully.
+pub async fn fetch_flag_updates(
+    session: &mut ImapSession,
+    folder: &str,
+    since_modseq: u64,
+) -> Result<FlagUpdateResult, String> {
+    let mailbox = select_mailbox(session, folder).await?;
+    let highest_modseq = mailbox.highest_modseq;
+
+    if highest_modseq.is_none() {
+        return Ok(FlagUpdateResult {
+            folder: folder.to_string(),
+            updates: vec![],
+            highest_modseq: None,
+            condstore_supported: false,
+        });
+    }
+
+    let query = format!("(UID FLAGS) (CHANGEDSINCE {since_modseq})");
+    let raw_fetches = tokio::time::timeout(IMAP_FETCH_TIMEOUT, async {
+        let stream = session
+            .uid_fetch("1:*", &query)
+            .await
+            .map_err(|e| format!("UID FETCH {folder} CHANGEDSINCE {since_modseq} failed: {e}"))?;
+        Ok::<_, String>(stream.collect::<Vec<_>>().await)
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "UID FETCH {folder} CHANGEDSINCE timed out after {}s — check your server settings or network connection",
+            IMAP_FETCH_TIMEOUT.as_secs()
+        )
+    })??;
+
+    let mut updates = Vec::new();
+    for r in raw_fetches {
+        let fetch = match r {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!("flag update fetch error in {folder}: {e}");
+                continue;
+            }
+        };
+        let uid = match fetch.uid {
+            Some(u) => u,
+            None => continue,
+        };
+        let flags: Vec<_> = fetch.flags().collect();
+        updates.push(FlagUpdate {
+            uid,
+            is_read: flags.iter().any(|f| matches!(f, Flag::Seen)),
+            is_starred: flags.iter().any(|f| matches!(f, Flag::Flagged)),
+            is_draft: flags.iter().any(|f| matches!(f, Flag::Draft)),
+        });
+    }
+
+    log::info!(
+        "IMAP flag updates {folder}: {} changed since modseq {since_modseq} (highest_modseq={:?})",
+        updates.len(),
+        highest_modseq,
+    );
+
+    Ok(FlagUpdateResult {
+        folder: folder.to_string(),
+        updates,
+        highest_modseq,
+        condstore_supported: true,
+    })
 }
 
 /// Search a folder: SELECT → UID SEARCH, returning UIDs and folder status without fetching bodies.
@@ -753,10 +876,7 @@ pub async fn search_folder(
     since_date: Option<String>,
 ) -> Result<ImapFolderSearchResult, String> {
     // SELECT the folder
-    let mailbox = tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
-        .await
-        .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
+    let mailbox = select_mailbox(session, folder).await?;
 
     let folder_status = ImapFolderStatus {
         uidvalidity: mailbox.uid_validity.unwrap_or(0),
@@ -806,10 +926,7 @@ pub async fn sync_folder(
     since_date: Option<String>,
 ) -> Result<ImapFolderSyncResult, String> {
     // SELECT the folder
-    let mailbox = tokio::time::timeout(IMAP_CMD_TIMEOUT, session.select(folder))
-        .await
-        .map_err(|_| format!("SELECT {folder} timed out after {}s — check your server settings or network connection", IMAP_CMD_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("SELECT {folder} failed: {e}"))?;
+    let mailbox = select_mailbox(session, folder).await?;
 
     let folder_status = ImapFolderStatus {
         uidvalidity: mailbox.uid_validity.unwrap_or(0),
@@ -1533,7 +1650,15 @@ async fn authenticate(
 }
 
 /// Detect special-use attribute from IMAP folder attributes and name heuristics.
-fn detect_special_use(name: &async_imap::types::Name) -> Option<String> {
+///
+/// `decoded_path` is the folder path decoded from modified UTF-7 so that
+/// non-ASCII names (e.g. Chinese) can be matched; `delimiter` splits nested
+/// paths so the last segment ("个人/已发送") also matches.
+fn detect_special_use(
+    name: &async_imap::types::Name,
+    decoded_path: &str,
+    delimiter: &str,
+) -> Option<String> {
     use async_imap::types::NameAttribute;
 
     // Check RFC 6154 attributes first
@@ -1554,19 +1679,44 @@ fn detect_special_use(name: &async_imap::types::Name) -> Option<String> {
     }
 
     // Heuristic fallback based on common folder names
-    let lower = name.name().to_lowercase();
-    match lower.as_str() {
-        "inbox" => Some("\\Inbox".to_string()),
-        "sent" | "sent messages" | "sent items" | "[gmail]/sent mail" => {
+    special_use_from_path(decoded_path, delimiter)
+}
+
+/// Match a decoded folder path (or its last segment) against well-known
+/// folder names in English, French and Chinese (simplified + traditional).
+fn special_use_from_path(decoded_path: &str, delimiter: &str) -> Option<String> {
+    let lower = decoded_path.to_lowercase();
+    let last_segment = lower
+        .rsplit_once(delimiter)
+        .map(|(_, last)| last)
+        .unwrap_or(lower.as_str());
+    special_use_from_name(&lower).or_else(|| special_use_from_name(last_segment))
+}
+
+/// Map a lowercased folder name (full path or last segment) to a special-use flag.
+fn special_use_from_name(lower: &str) -> Option<String> {
+    match lower {
+        "inbox" | "收件箱" | "收件匣" => Some("\\Inbox".to_string()),
+        "sent" | "sent messages" | "sent items" | "sent mail" | "[gmail]/sent mail"
+        | "已发送" | "已发送邮件" | "已发邮件" | "已發送" | "已發送郵件" | "已發郵件" => {
             Some("\\Sent".to_string())
         }
-        "trash" | "deleted" | "deleted items" | "deleted messages" | "bin" | "corbeille"
-        | "unsolbox" | "[gmail]/trash" => {
+        "trash" | "deleted" | "deleted items" | "deleted messages" | "deleted mail" | "bin"
+        | "corbeille" | "unsolbox" | "[gmail]/trash"
+        | "已删除" | "已删除邮件" | "废纸篓" | "已刪除" | "已刪除郵件" | "廢紙簍" => {
             Some("\\Trash".to_string())
         }
-        "drafts" | "draft" | "draftbox" | "brouillons" | "[gmail]/drafts" => Some("\\Drafts".to_string()),
-        "junk" | "spam" | "junk e-mail" | "[gmail]/spam" => Some("\\Junk".to_string()),
-        "archive" | "archives" | "[gmail]/all mail" => Some("\\Archive".to_string()),
+        "drafts" | "draft" | "draftbox" | "brouillons" | "[gmail]/drafts"
+        | "草稿箱" | "草稿" | "草稿邮件" | "草稿匣" => Some("\\Drafts".to_string()),
+        "junk" | "spam" | "junk e-mail" | "[gmail]/spam"
+        | "垃圾邮件" | "垃圾郵件" => Some("\\Junk".to_string()),
+        "archive" | "archives" | "归档" | "已归档" | "存档" | "歸檔" | "已歸檔" => {
+            Some("\\Archive".to_string())
+        }
+        "flagged" | "starred" | "已加星标" | "星标邮件" | "已加星標" | "星標郵件" => {
+            Some("\\Flagged".to_string())
+        }
+        "[gmail]/all mail" => Some("\\All".to_string()),
         _ => None,
     }
 }
@@ -1832,5 +1982,136 @@ fn format_address_list(addr: Option<&mail_parser::Address>) -> Option<String> {
         None
     } else {
         Some(parts.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_special_use_from_name_english() {
+        assert_eq!(special_use_from_name("inbox"), Some("\\Inbox".to_string()));
+        assert_eq!(special_use_from_name("sent"), Some("\\Sent".to_string()));
+        assert_eq!(
+            special_use_from_name("sent messages"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("sent items"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("deleted"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("deleted items"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("drafts"),
+            Some("\\Drafts".to_string())
+        );
+        assert_eq!(special_use_from_name("spam"), Some("\\Junk".to_string()));
+        assert_eq!(
+            special_use_from_name("archives"),
+            Some("\\Archive".to_string())
+        );
+        // [Gmail]/All Mail is the all-mail folder, not archive (matches TS map)
+        assert_eq!(
+            special_use_from_name("[gmail]/all mail"),
+            Some("\\All".to_string())
+        );
+        assert_eq!(special_use_from_name("unknown folder"), None);
+    }
+
+    #[test]
+    fn test_special_use_from_name_chinese_simplified() {
+        // NetEase (163/126/qiye.163.com) and QQ report Chinese folder names
+        assert_eq!(
+            special_use_from_name("收件箱"),
+            Some("\\Inbox".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已发送"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已发送邮件"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已发邮件"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("草稿箱"),
+            Some("\\Drafts".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已删除"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已删除邮件"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("垃圾邮件"),
+            Some("\\Junk".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("归档"),
+            Some("\\Archive".to_string())
+        );
+    }
+
+    #[test]
+    fn test_special_use_from_name_chinese_traditional() {
+        assert_eq!(
+            special_use_from_name("已發送郵件"),
+            Some("\\Sent".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("已刪除郵件"),
+            Some("\\Trash".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("草稿匣"),
+            Some("\\Drafts".to_string())
+        );
+        assert_eq!(
+            special_use_from_name("垃圾郵件"),
+            Some("\\Junk".to_string())
+        );
+    }
+
+    #[test]
+    fn test_special_use_from_name_non_system_chinese() {
+        // NetEase-specific folders without a matching system label
+        assert_eq!(special_use_from_name("广告邮件"), None);
+        assert_eq!(special_use_from_name("病毒邮件"), None);
+    }
+
+    #[test]
+    fn test_special_use_from_path_last_segment() {
+        // Nested paths match by their last segment
+        assert_eq!(
+            special_use_from_path("个人/已发送", "/"),
+            Some("\\Sent".to_string())
+        );
+        // Full path still matches (ASCII is unchanged by UTF-7 decode)
+        assert_eq!(
+            special_use_from_path("[gmail]/sent mail", "/"),
+            Some("\\Sent".to_string())
+        );
+        // Top-level Chinese folder matches directly
+        assert_eq!(
+            special_use_from_path("已发送邮件", "/"),
+            Some("\\Sent".to_string())
+        );
+        // Unrecognized nested folders stay unmatched
+        assert_eq!(special_use_from_path("个人/广告邮件", "/"), None);
     }
 }

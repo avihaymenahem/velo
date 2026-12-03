@@ -56,6 +56,21 @@ export async function getVisibleCalendars(accountId: string): Promise<DbCalendar
   );
 }
 
+/** Every calendar of every account, for the merged multi-account calendar. */
+export async function getAllCalendars(): Promise<DbCalendar[]> {
+  const db = await getDb();
+  return db.select<DbCalendar[]>(
+    "SELECT * FROM calendars ORDER BY account_id ASC, is_primary DESC, display_name ASC",
+  );
+}
+
+export async function getAllVisibleCalendars(): Promise<DbCalendar[]> {
+  const db = await getDb();
+  return db.select<DbCalendar[]>(
+    "SELECT * FROM calendars WHERE is_visible = 1 ORDER BY account_id ASC, is_primary DESC, display_name ASC",
+  );
+}
+
 export async function setCalendarVisibility(calendarId: string, visible: boolean): Promise<void> {
   const db = await getDb();
   await db.execute(
@@ -79,6 +94,11 @@ export async function updateCalendarSyncToken(
 export async function deleteCalendarsForAccount(accountId: string): Promise<void> {
   const db = await getDb();
   await db.execute("DELETE FROM calendars WHERE account_id = $1", [accountId]);
+}
+
+export async function deleteCalendar(calendarId: string): Promise<void> {
+  const db = await getDb();
+  await db.execute("DELETE FROM calendars WHERE id = $1", [calendarId]);
 }
 
 export async function getCalendarById(calendarId: string): Promise<DbCalendar | null> {

@@ -1,7 +1,7 @@
 import { getUncategorizedInboxThreadIds, setThreadCategory } from "@/services/db/threadCategories";
 import { getThreadLabelIds } from "@/services/db/threads";
 import { getMessagesForThread } from "@/services/db/messages";
-import { categorizeByRules } from "./ruleEngine";
+import { classify } from "@/services/classifier";
 
 /**
  * Backfill uncategorized inbox threads with rule-based categorization.
@@ -28,13 +28,17 @@ export async function backfillUncategorizedThreads(
       ]);
       const lastMessage = messages[messages.length - 1];
 
-      const category = categorizeByRules({
+      const result = classify({
+        threadId: thread.id,
         labelIds,
         fromAddress: lastMessage?.from_address ?? thread.fromAddress ?? null,
         listUnsubscribe: lastMessage?.list_unsubscribe ?? null,
       });
 
-      await setThreadCategory(accountId, thread.id, category, false);
+      await setThreadCategory(accountId, thread.id, result.category, false, {
+        source: result.source,
+        matchedRuleId: result.ruleId ?? null,
+      });
       totalCategorized++;
     }));
   } while (batch.length === batchSize);

@@ -1,7 +1,12 @@
 import type { EmailProvider, EmailFolder, SyncResult } from "./types";
 import type { ParsedMessage } from "../gmail/messageParser";
 import { buildImapConfig, buildSmtpConfig } from "../imap/imapConfigBuilder";
-import { imapInitialSync, imapDeltaSync, imapMessageToParsedMessage } from "../imap/imapSync";
+import {
+  imapInitialSync,
+  imapDeltaSync,
+  imapMessageToParsedMessage,
+  setCachedFolders,
+} from "../imap/imapSync";
 import { mapFolderToLabel, getSyncableFolders } from "../imap/folderMapper";
 import {
   imapListFolders,
@@ -21,8 +26,13 @@ import {
 import { getAccount, type DbAccount } from "../db/accounts";
 import { findSpecialFolder } from "../imap/messageHelper";
 import { ensureFreshToken } from "../oauth/oauthTokenManager";
-import { upsertMessage } from "../db/messages";
+import {
+  upsertMessage,
+  getMessagesForThread,
+  deleteMessagesByAccountAndIds,
+} from "../db/messages";
 import { upsertThread, setThreadLabels, getThreadLabelIds } from "../db/threads";
+import { getLabelById } from "../db/labels";
 
 /**
  * Decode base64url (Gmail/RFC 4648 URL-safe, no padding) to a UTF-8 string.
@@ -159,6 +169,8 @@ export class ImapSmtpProvider implements EmailProvider {
   async listFolders(): Promise<EmailFolder[]> {
     const config = await this.getImapConfig();
     const imapFolders = await imapListFolders(config);
+    // Keep the delta-sync folder cache coherent with this fresh listing.
+    setCachedFolders(this.accountId, imapFolders);
     const syncable = getSyncableFolders(imapFolders);
 
     return syncable.map((f) => {
@@ -265,6 +277,44 @@ export class ImapSmtpProvider implements EmailProvider {
 
   // ---- Actions ----
 
+  /**
+   * Delete local message rows after a successful server-side move/delete.
+   *
+   * IMAP moves assign the message a NEW UID in the destination folder, so the
+   * old local rows (with the old folder) are stale: label re-derivation during
+   * sync would add the old folder's label back (e.g. resurrect INBOX on an
+   * archived thread), and the delta sync re-imports the moved copy under a new
+   * message ID — leaving duplicate rows for the same email. Deleting the old
+   * rows fixes both: the copy is re-fetched from the destination folder.
+   */
+  private async deleteLocalMessageRows(messageIds: string[]): Promise<void> {
+    if (messageIds.length === 0) return;
+    try {
+      await deleteMessagesByAccountAndIds(this.accountId, messageIds);
+    } catch (err) {
+      // Non-fatal: the server move already succeeded; the stale rows will be
+      // cleaned up by the next full folder resync.
+      console.warn("[IMAP] Failed to delete stale local message rows:", err);
+    }
+  }
+
+  /**
+   * Message IDs whose parsed folder is valid and NOT the excluded folder —
+   * the subset a move into `excludedFolder` will actually relocate. Rows
+   * already in the destination KEEP their local rows: their UIDs are ≤ the
+   * folder's last synced UID, so delta sync would never re-import them.
+   */
+  private collectIdsOutsideFolder(
+    messageIds: string[],
+    excludedFolder: string,
+  ): string[] {
+    const prefix = `imap-${this.accountId}-`;
+    return messageIds.filter((id) => {
+      const { folder, uid } = this.parseImapMessageId(id, prefix);
+      return uid !== null && !!folder && folder !== excludedFolder;
+    });
+  }
+
   async archive(
     _threadId: string,
     _messageIds: string[],
@@ -278,6 +328,9 @@ export class ImapSmtpProvider implements EmailProvider {
       if (folder === archiveFolder) continue;
       await imapMoveMessages(config, folder, uids, archiveFolder);
     }
+    await this.deleteLocalMessageRows(
+      this.collectIdsOutsideFolder(_messageIds, archiveFolder),
+    );
   }
 
   async trash(
@@ -293,6 +346,9 @@ export class ImapSmtpProvider implements EmailProvider {
       if (folder === trashFolder) continue;
       await imapMoveMessages(config, folder, uids, trashFolder);
     }
+    await this.deleteLocalMessageRows(
+      this.collectIdsOutsideFolder(_messageIds, trashFolder),
+    );
   }
 
   async permanentDelete(
@@ -305,6 +361,7 @@ export class ImapSmtpProvider implements EmailProvider {
     for (const [folder, uids] of grouped) {
       await imapDeleteMessages(config, folder, uids);
     }
+    await this.deleteLocalMessageRows(_messageIds);
   }
 
   async markRead(
@@ -348,6 +405,9 @@ export class ImapSmtpProvider implements EmailProvider {
       if (folder === destination) continue;
       await imapMoveMessages(config, folder, uids, destination);
     }
+    await this.deleteLocalMessageRows(
+      this.collectIdsOutsideFolder(_messageIds, destination),
+    );
   }
 
   async moveToFolder(
@@ -362,18 +422,96 @@ export class ImapSmtpProvider implements EmailProvider {
       if (folder === folderPath) continue;
       await imapMoveMessages(config, folder, uids, folderPath);
     }
+    await this.deleteLocalMessageRows(
+      this.collectIdsOutsideFolder(_messageIds, folderPath),
+    );
   }
+
+  /**
+   * Special-use flags that mark VIRTUAL folders — never move mail into them.
+   * \Flagged/\All/\Important are server-side views over mail that lives
+   * elsewhere; copying into them is meaningless or harmful.
+   */
+  private static readonly NON_MOVABLE_SPECIAL_USES = new Set([
+    "\\Flagged",
+    "\\All",
+    "\\Important",
+  ]);
 
   async addLabel(
     _threadId: string,
     _labelId: string,
   ): Promise<void> {
-    // IMAP doesn't have native labels — this would require COPY to another folder
-    // or using IMAP keywords (if server supports them).
-    // For now, this is a no-op with a warning.
-    console.warn(
-      "IMAP does not natively support labels. " +
-        "Use moveToFolder() to move messages between folders instead.",
+    // On IMAP, "applying a folder label" means MOVING the mail into that
+    // folder (single-copy model). This makes drag-and-drop onto sidebar
+    // folders work: the UI sends addLabel with the target label, and the
+    // label's imap_folder_path tells us where to move.
+    let label: Awaited<ReturnType<typeof getLabelById>> = null;
+    try {
+      label = await getLabelById(this.accountId, _labelId);
+    } catch (err) {
+      console.warn("[IMAP] Label lookup failed:", err);
+    }
+
+    const folderPath = label?.imap_folder_path ?? null;
+    const specialUse = label?.imap_special_use ?? null;
+    if (
+      !folderPath ||
+      (specialUse &&
+        ImapSmtpProvider.NON_MOVABLE_SPECIAL_USES.has(specialUse))
+    ) {
+      console.warn(
+        `[IMAP] Label "${_labelId}" has no backing folder — nothing to move. ` +
+          "Gmail-style labels are not supported on IMAP; use folder moves instead.",
+      );
+      return;
+    }
+
+    let messages: Awaited<ReturnType<typeof getMessagesForThread>> = [];
+    try {
+      messages = await getMessagesForThread(this.accountId, _threadId);
+    } catch (err) {
+      console.warn("[IMAP] Failed to load thread messages for move:", err);
+      return;
+    }
+    if (messages.length === 0) {
+      console.warn(`[IMAP] Thread ${_threadId} has no local messages to move.`);
+      return;
+    }
+
+    // Never move copies that live in the Sent or Drafts folders — the user's
+    // own outgoing mail must stay where it is.
+    const [sentFolder, draftsFolder] = await Promise.all([
+      findSpecialFolder(this.accountId, "\\Sent").catch(() => null),
+      findSpecialFolder(this.accountId, "\\Drafts").catch(() => null),
+    ]);
+    const prefix = `imap-${this.accountId}-`;
+    const movableIds = messages
+      .filter((m) => {
+        const { folder } = this.parseImapMessageId(m.id, prefix);
+        return (
+          folder !== null &&
+          folder !== sentFolder &&
+          folder !== draftsFolder
+        );
+      })
+      .map((m) => m.id);
+
+    if (movableIds.length === 0) {
+      console.warn(
+        `[IMAP] Thread ${_threadId} has no movable messages (all in Sent/Drafts).`,
+      );
+      return;
+    }
+
+    const config = await this.getImapConfig();
+    const grouped = this.groupByFolder(movableIds);
+    for (const [folder, uids] of grouped) {
+      if (folder === folderPath) continue;
+      await imapMoveMessages(config, folder, uids, folderPath);
+    }
+    await this.deleteLocalMessageRows(
+      this.collectIdsOutsideFolder(movableIds, folderPath),
     );
   }
 
@@ -381,10 +519,14 @@ export class ImapSmtpProvider implements EmailProvider {
     _threadId: string,
     _labelId: string,
   ): Promise<void> {
-    // IMAP doesn't have native labels.
+    // Removing a folder label has no single-copy equivalent: the message
+    // must stay in exactly one folder. Drag-and-drop pairs this with an
+    // addLabel for the destination, which already performs the move; a
+    // standalone remove is a no-op. Use drag-to-folder or "Move to folder"
+    // instead.
     console.warn(
-      "IMAP does not natively support labels. " +
-        "Use moveToFolder() to move messages between folders instead.",
+      `[IMAP] Cannot remove label "${_labelId}" on IMAP: messages live in ` +
+        "exactly one folder. Move the thread to another folder instead.",
     );
   }
 

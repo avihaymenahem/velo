@@ -9,7 +9,11 @@ vi.mock("@/services/db/connection", async (importOriginal) => {
 });
 
 import { getDb } from "@/services/db/connection";
-import { deleteAllMessagesForAccount, updateMessageThreadIds } from "./messages";
+import {
+  deleteAllMessagesForAccount,
+  deleteMessagesByAccountAndIds,
+  updateMessageThreadIds,
+} from "./messages";
 import { createMockDb } from "@/test/mocks";
 
 const mockDb = createMockDb();
@@ -28,6 +32,60 @@ describe("messages service", () => {
         "DELETE FROM messages WHERE account_id = $1",
         ["acc-1"],
       );
+    });
+  });
+
+  describe("deleteMessagesByAccountAndIds", () => {
+    it("deletes attachments first, then messages, for a small batch", async () => {
+      await deleteMessagesByAccountAndIds("acc-1", ["msg-1", "msg-2"]);
+
+      expect(mockDb.execute).toHaveBeenCalledTimes(2);
+      expect(mockDb.execute).toHaveBeenNthCalledWith(
+        1,
+        "DELETE FROM attachments WHERE account_id = $1 AND message_id IN ($2, $3)",
+        ["acc-1", "msg-1", "msg-2"],
+      );
+      expect(mockDb.execute).toHaveBeenNthCalledWith(
+        2,
+        "DELETE FROM messages WHERE account_id = $1 AND id IN ($2, $3)",
+        ["acc-1", "msg-1", "msg-2"],
+      );
+    });
+
+    it("handles empty message list without calling db", async () => {
+      await deleteMessagesByAccountAndIds("acc-1", []);
+
+      expect(mockDb.execute).not.toHaveBeenCalled();
+    });
+
+    it("chunks large batches (500 per chunk, attachments + messages per chunk)", async () => {
+      const messageIds = Array.from({ length: 1200 }, (_, i) => `msg-${i}`);
+      await deleteMessagesByAccountAndIds("acc-1", messageIds);
+
+      // 3 chunks × 2 statements (attachments then messages)
+      expect(mockDb.execute).toHaveBeenCalledTimes(6);
+
+      // First statement: attachments for the first chunk
+      const firstCall = mockDb.execute.mock.calls[0]!;
+      expect(firstCall[0]).toContain("DELETE FROM attachments");
+      expect(firstCall[1]).toHaveLength(501); // accountId + 500 IDs
+
+      // Second statement: messages for the first chunk
+      const secondCall = mockDb.execute.mock.calls[1]!;
+      expect(secondCall[0]).toContain("DELETE FROM messages");
+      expect(secondCall[1]).toHaveLength(501);
+
+      // Last chunk: 200 IDs
+      const lastCall = mockDb.execute.mock.calls[5]!;
+      expect(lastCall[0]).toContain("DELETE FROM messages");
+      expect(lastCall[1]).toHaveLength(201);
+    });
+
+    it("handles exactly 500 messages in a single chunk", async () => {
+      const messageIds = Array.from({ length: 500 }, (_, i) => `msg-${i}`);
+      await deleteMessagesByAccountAndIds("acc-1", messageIds);
+
+      expect(mockDb.execute).toHaveBeenCalledTimes(2);
     });
   });
 

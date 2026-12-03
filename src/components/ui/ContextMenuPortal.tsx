@@ -16,6 +16,7 @@ import { getEnabledQuickStepsForAccount, type DbQuickStep } from "@/services/db/
 import { executeQuickStep } from "@/services/quickSteps/executor";
 import type { QuickStep, QuickStepAction } from "@/services/quickSteps/types";
 import { SnoozeDialog } from "../email/SnoozeDialog";
+import { RulePathDialog } from "../email/RulePathDialog";
 import {
   Reply,
   ReplyAll,
@@ -35,25 +36,34 @@ import {
   Copy,
   Layers,
   VolumeX,
+  UserCog,
   Zap,
   Code,
   RefreshCw,
+  Flag,
+  GitBranch,
 } from "lucide-react";
 import { triggerSync } from "@/services/gmail/syncManager";
+import { syncFolderOnDemand } from "@/services/imap/lazySync";
 import { useUIStore } from "@/stores/uiStore";
-import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
+import { useCategoryStore } from "@/stores/categoryStore";
+import { showToast } from "@/stores/toastStore";
+import { setThreadCategory } from "@/services/db/threadCategories";
+import { setThreadPriority, clearThreadPriority, ALL_PRIORITIES, PRIORITY_LABELS } from "@/services/db/threadPriorities";
+import { setSenderPriorityOverride } from "@/services/db/senderPriorityOverrides";
+import { useT, type TFunction } from "@/i18n";
 
-function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
+function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }, t: TFunction): string {
   const date = new Date(msg.date).toLocaleString();
   const from = msg.from_name
     ? `${msg.from_name} &lt;${msg.from_address}&gt;`
-    : (msg.from_address ?? "Unknown");
-  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">On ${date}, ${from} wrote:<br>${msg.body_html ?? msg.body_text ?? ""}</div>`;
+    : (msg.from_address ?? t("Unknown"));
+  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">${t("On {date}, {from} wrote:", { date, from })}<br>${msg.body_html ?? msg.body_text ?? ""}</div>`;
 }
 
-function buildForwardQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; subject: string | null; to_addresses: string | null; body_html: string | null; body_text: string | null }): string {
+function buildForwardQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; subject: string | null; to_addresses: string | null; body_html: string | null; body_text: string | null }, t: TFunction): string {
   const date = new Date(msg.date).toLocaleString();
-  return `<br><br>---------- Forwarded message ---------<br>From: ${msg.from_name ?? ""} &lt;${msg.from_address ?? ""}&gt;<br>Date: ${date}<br>Subject: ${msg.subject ?? ""}<br>To: ${msg.to_addresses ?? ""}<br><br>${msg.body_html ?? msg.body_text ?? ""}`;
+  return `<br><br>${t("---------- Forwarded message ---------")}<br>${t("From:")} ${msg.from_name ?? ""} &lt;${msg.from_address ?? ""}&gt;<br>${t("Date:")} ${date}<br>${t("Subject:")} ${msg.subject ?? ""}<br>${t("To:")} ${msg.to_addresses ?? ""}<br><br>${msg.body_html ?? msg.body_text ?? ""}`;
 }
 
 export function ContextMenuPortal() {
@@ -62,8 +72,18 @@ export function ContextMenuPortal() {
   const data = useContextMenuStore((s) => s.data);
   const closeMenu = useContextMenuStore((s) => s.closeMenu);
   const [snoozeTarget, setSnoozeTarget] = useState<{ threadIds: string[]; accountId: string } | null>(null);
+  const [pathTarget, setPathTarget] = useState<{ accountId: string; threadId: string } | null>(null);
 
   if (!menuType) {
+    if (pathTarget) {
+      return (
+        <RulePathDialog
+          accountId={pathTarget.accountId}
+          threadId={pathTarget.threadId}
+          onClose={() => setPathTarget(null)}
+        />
+      );
+    }
     if (snoozeTarget) {
       return (
         <SnoozeDialog
@@ -95,6 +115,7 @@ export function ContextMenuPortal() {
           data={data}
           onClose={closeMenu}
           onSnooze={setSnoozeTarget}
+          onExplain={setPathTarget}
         />
       )}
       {menuType === "message" && (
@@ -110,6 +131,13 @@ export function ContextMenuPortal() {
             setSnoozeTarget(null);
           }}
           onClose={() => setSnoozeTarget(null)}
+        />
+      )}
+      {pathTarget && (
+        <RulePathDialog
+          accountId={pathTarget.accountId}
+          threadId={pathTarget.threadId}
+          onClose={() => setPathTarget(null)}
         />
       )}
     </>
@@ -128,36 +156,51 @@ function SidebarLabelMenu({
   const onEdit = data["onEdit"] as (() => void) | undefined;
   const onDelete = data["onDelete"] as (() => void) | undefined;
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
+  const t = useT();
 
-  const handleSync = () => {
+  const handleSync = async () => {
     if (!activeAccountId) return;
     const labelId = data["labelId"] as string | undefined;
-    useUIStore.getState().setSyncingFolder(labelId ?? "label");
+    if (labelId) {
+      useUIStore.getState().setSyncingFolder(labelId);
+      // IMAP folder labels sync just that folder; otherwise fall back to a
+      // full account sync.
+      const handled = await syncFolderOnDemand(activeAccountId, labelId);
+      if (handled) return;
+    }
     triggerSync([activeAccountId]);
   };
 
   const items: ContextMenuItem[] = [
     {
       id: "sync-folder",
-      label: "Sync this folder",
+      label: t("Sync this folder"),
       icon: RefreshCw,
       action: handleSync,
     },
-    { id: "sep-sync", label: "", separator: true },
-    {
-      id: "edit-label",
-      label: "Edit label",
-      icon: Pencil,
-      action: () => onEdit?.(),
-    },
-    {
-      id: "delete-label",
-      label: "Delete label",
-      icon: Trash2,
-      danger: true,
-      action: () => onDelete?.(),
-    },
   ];
+
+  // Gmail labels support local edit/delete; other providers omit them
+  if (onEdit || onDelete) {
+    items.push({ id: "sep-sync", label: "", separator: true });
+    if (onEdit) {
+      items.push({
+        id: "edit-label",
+        label: t("Edit label"),
+        icon: Pencil,
+        action: () => onEdit(),
+      });
+    }
+    if (onDelete) {
+      items.push({
+        id: "delete-label",
+        label: t("Delete label"),
+        icon: Trash2,
+        danger: true,
+        action: () => onDelete(),
+      });
+    }
+  }
 
   return <ContextMenu items={items} position={position} onClose={onClose} />;
 }
@@ -173,17 +216,22 @@ function SidebarNavMenu({
 }) {
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const navId = data["navId"] as string;
+  const t = useT();
 
-  const handleSync = () => {
+  const handleSync = async () => {
     if (!activeAccountId) return;
     useUIStore.getState().setSyncingFolder(navId);
+    // IMAP folder labels sync just that folder; system nav items (inbox,
+    // sent, …) fall back to a full account sync.
+    const handled = await syncFolderOnDemand(activeAccountId, navId);
+    if (handled) return;
     triggerSync([activeAccountId]);
   };
 
   const items: ContextMenuItem[] = [
     {
       id: "sync-folder",
-      label: "Sync this folder",
+      label: t("Sync this folder"),
       icon: RefreshCw,
       action: handleSync,
     },
@@ -197,11 +245,13 @@ function ThreadMenu({
   data,
   onClose,
   onSnooze,
+  onExplain,
 }: {
   position: { x: number; y: number };
   data: Record<string, unknown>;
   onClose: () => void;
   onSnooze: (target: { threadIds: string[]; accountId: string }) => void;
+  onExplain: (target: { accountId: string; threadId: string }) => void;
 }) {
   const threadId = data["threadId"] as string;
   const threads = useThreadStore((s) => s.threads);
@@ -211,6 +261,7 @@ function ThreadMenu({
   const labels = useLabelStore((s) => s.labels);
   const openComposer = useComposerStore((s) => s.openComposer);
   const [quickSteps, setQuickSteps] = useState<DbQuickStep[]>([]);
+  const t = useT();
 
   useEffect(() => {
     if (!activeAccountId) return;
@@ -250,7 +301,7 @@ function ThreadMenu({
       mode: "reply",
       to: replyTo ? [replyTo] : [],
       subject: `Re: ${lastMessage.subject ?? ""}`,
-      bodyHtml: buildQuote(lastMessage),
+      bodyHtml: buildQuote(lastMessage, t),
       threadId: lastMessage.thread_id,
       inReplyToMessageId: lastMessage.id,
     });
@@ -275,7 +326,7 @@ function ThreadMenu({
       to: Array.from(allRecipients),
       cc: ccList,
       subject: `Re: ${lastMessage.subject ?? ""}`,
-      bodyHtml: buildQuote(lastMessage),
+      bodyHtml: buildQuote(lastMessage, t),
       threadId: lastMessage.thread_id,
       inReplyToMessageId: lastMessage.id,
     });
@@ -289,7 +340,7 @@ function ThreadMenu({
       mode: "forward",
       to: [],
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
-      bodyHtml: buildForwardQuote(lastMessage),
+      bodyHtml: buildForwardQuote(lastMessage, t),
       threadId: lastMessage.thread_id,
       inReplyToMessageId: lastMessage.id,
     });
@@ -387,7 +438,7 @@ function ThreadMenu({
       }
       const win = new WebviewWindow(windowLabel, {
         url,
-        title: thread.subject ?? "Thread",
+        title: thread.subject ?? t("Thread"),
         width: 800,
         height: 700,
         center: true,
@@ -435,7 +486,7 @@ function ThreadMenu({
   const items: ContextMenuItem[] = [
     {
       id: "reply",
-      label: "Reply",
+      label: t("Reply"),
       icon: Reply,
       shortcut: "r",
       disabled: isMulti,
@@ -443,7 +494,7 @@ function ThreadMenu({
     },
     {
       id: "reply-all",
-      label: "Reply All",
+      label: t("Reply All"),
       icon: ReplyAll,
       shortcut: "a",
       disabled: isMulti,
@@ -451,7 +502,7 @@ function ThreadMenu({
     },
     {
       id: "forward",
-      label: "Forward",
+      label: t("Forward"),
       icon: Forward,
       shortcut: "f",
       disabled: isMulti,
@@ -460,14 +511,14 @@ function ThreadMenu({
     { id: "sep-1", label: "", separator: true },
     {
       id: "archive",
-      label: "Archive",
+      label: t("Archive"),
       icon: Archive,
       shortcut: "e",
       action: handleArchive,
     },
     {
       id: "delete",
-      label: isTrashView ? "Delete Permanently" : "Delete",
+      label: isTrashView ? t("Delete Permanently") : t("Delete"),
       icon: Trash2,
       shortcut: "#",
       danger: isTrashView,
@@ -475,13 +526,13 @@ function ThreadMenu({
     },
     {
       id: "toggle-read",
-      label: isRead ? "Mark as Unread" : "Mark as Read",
+      label: isRead ? t("Mark as Unread") : t("Mark as Read"),
       icon: isRead ? Mail : MailOpen,
       action: handleToggleRead,
     },
     {
       id: "toggle-star",
-      label: isStarred ? "Unstar" : "Star",
+      label: isStarred ? t("Unstar") : t("Star"),
       icon: Star,
       shortcut: "s",
       action: handleToggleStar,
@@ -489,28 +540,28 @@ function ThreadMenu({
     { id: "sep-2", label: "", separator: true },
     {
       id: "snooze",
-      label: "Snooze...",
+      label: t("Snooze..."),
       icon: Clock,
       shortcut: "h",
       action: handleSnooze,
     },
     {
       id: "toggle-pin",
-      label: isPinned ? "Unpin" : "Pin",
+      label: isPinned ? t("Unpin") : t("Pin"),
       icon: Pin,
       shortcut: "p",
       action: handleTogglePin,
     },
     {
       id: "toggle-mute",
-      label: isMuted ? "Unmute" : "Mute",
+      label: isMuted ? t("Unmute") : t("Mute"),
       icon: VolumeX,
       shortcut: "m",
       action: handleToggleMute,
     },
     {
       id: "spam",
-      label: isSpamView ? "Not Spam" : "Report Spam",
+      label: isSpamView ? t("Not Spam") : t("Report Spam"),
       icon: Ban,
       shortcut: "!",
       action: handleSpam,
@@ -519,14 +570,14 @@ function ThreadMenu({
     ...(labelItems.length > 0
       ? [{
           id: "apply-label",
-          label: "Apply Label",
+          label: t("Apply Label"),
           icon: Tag,
           children: labelItems,
         }]
       : []),
     {
       id: "move-to-folder",
-      label: "Move to Folder",
+      label: t("Move to Folder"),
       icon: FolderInput,
       shortcut: "v",
       action: () => {
@@ -535,25 +586,104 @@ function ThreadMenu({
     },
     {
       id: "move-to-category",
-      label: "Move to Category",
+      label: t("Move to Category"),
       icon: Layers,
-      children: ALL_CATEGORIES.map((cat) => ({
+      children: useCategoryStore.getState().categories.map((cat) => ({
         id: `cat-${cat}`,
-        label: cat,
+        label: t(cat),
         action: async () => {
           for (const id of targetIds) {
-            await setThreadCategory(activeAccountId, id, cat, true);
+            await setThreadCategory(activeAccountId, id, cat, true, { source: "manual" });
           }
           window.dispatchEvent(new Event("velo-sync-done"));
+          if (!isMulti && thread?.fromAddress) {
+            const fromAddress = thread.fromAddress;
+            showToast(`${t("Moved to")} ${t(cat)}`, {
+              tone: "success",
+              actionLabel: t("以后此发件人都归入此分类"),
+              onAction: () => {
+                void useCategoryStore.getState().learnSenderRule(fromAddress, cat);
+              },
+            });
+          }
         },
       })),
     },
+    {
+      id: "set-priority",
+      label: t("Set Priority"),
+      icon: Flag,
+      children: ALL_PRIORITIES.map((p) => ({
+        id: `priority-${p}`,
+        label: t(PRIORITY_LABELS[p]),
+        checked: !isMulti && thread.priority === p,
+        action: async () => {
+          for (const id of targetIds) {
+            await setThreadPriority(activeAccountId, id, p, true);
+            useThreadStore.getState().updateThread(id, { priority: p });
+          }
+          window.dispatchEvent(new Event("velo-sync-done"));
+        },
+      })).concat([{
+        id: "priority-auto",
+        label: t("Auto (AI)"),
+        checked: false,
+        action: async () => {
+          for (const id of targetIds) {
+            await clearThreadPriority(activeAccountId, id);
+            useThreadStore.getState().updateThread(id, { priority: null, priorityReason: null });
+          }
+          window.dispatchEvent(new Event("velo-sync-done"));
+        },
+      }]),
+    },
+    ...(!isMulti
+      ? [
+          {
+            id: "explain-priority",
+            label: t("View decision path"),
+            icon: GitBranch,
+            action: () => onExplain({ accountId: activeAccountId, threadId: thread.id }),
+          },
+        ]
+      : []),
+    // Sender-level memory: applies to this thread now and to future mail from
+    // this sender. Single-thread only — with a multi-select the sender is
+    // ambiguous (bulk "remember" lives in the needs-action list bar).
+    ...(!isMulti && thread.fromAddress
+      ? [{
+          id: "sender-priority",
+          label: t("Remember Sender Priority"),
+          icon: UserCog,
+          children: ALL_PRIORITIES.map((p) => ({
+            id: `sender-priority-${p}`,
+            label: t(PRIORITY_LABELS[p]),
+            action: async () => {
+              const from = thread.fromAddress;
+              if (!from) return;
+              await setSenderPriorityOverride(activeAccountId, from, p);
+              await setThreadPriority(activeAccountId, thread.id, p, true);
+              useThreadStore.getState().updateThread(thread.id, { priority: p });
+              window.dispatchEvent(new Event("velo-sync-done"));
+            },
+          })).concat([{
+            id: "sender-priority-clear",
+            label: t("Clear sender rule"),
+            action: async () => {
+              const from = thread.fromAddress;
+              if (!from) return;
+              await setSenderPriorityOverride(activeAccountId, from, null);
+              window.dispatchEvent(new Event("velo-sync-done"));
+            },
+          }]),
+        }]
+      : []),
     ...(quickSteps.length > 0
       ? [
           { id: "sep-4", label: "", separator: true },
           {
             id: "quick-steps",
-            label: "Quick Steps",
+            label: t("Quick Steps"),
             icon: Zap,
             children: quickSteps.map((qs) => {
               let parsedActions: QuickStepAction[] = [];
@@ -586,7 +716,7 @@ function ThreadMenu({
       : []),
     {
       id: "pop-out",
-      label: "Open in New Window",
+      label: t("Open in New Window"),
       icon: ExternalLink,
       disabled: isMulti,
       action: handlePopOut,
@@ -606,6 +736,7 @@ function MessageMenu({
   onClose: () => void;
 }) {
   const openComposer = useComposerStore((s) => s.openComposer);
+  const t = useT();
 
   const messageId = data["messageId"] as string;
   const threadId = data["threadId"] as string;
@@ -628,7 +759,7 @@ function MessageMenu({
       mode: "reply",
       to: replyAddr ? [replyAddr] : [],
       subject: `Re: ${subject ?? ""}`,
-      bodyHtml: buildQuote(msg),
+      bodyHtml: buildQuote(msg, t),
       threadId,
       inReplyToMessageId: messageId,
     });
@@ -650,7 +781,7 @@ function MessageMenu({
       to: Array.from(allRecipients),
       cc: ccList,
       subject: `Re: ${subject ?? ""}`,
-      bodyHtml: buildQuote(msg),
+      bodyHtml: buildQuote(msg, t),
       threadId,
       inReplyToMessageId: messageId,
     });
@@ -661,7 +792,7 @@ function MessageMenu({
       mode: "forward",
       to: [],
       subject: `Fwd: ${subject ?? ""}`,
-      bodyHtml: buildForwardQuote(msg),
+      bodyHtml: buildForwardQuote(msg, t),
       threadId,
       inReplyToMessageId: messageId,
     });
@@ -679,21 +810,21 @@ function MessageMenu({
   const items: ContextMenuItem[] = [
     {
       id: "reply",
-      label: "Reply",
+      label: t("Reply"),
       icon: Reply,
       shortcut: "r",
       action: handleReply,
     },
     {
       id: "reply-all",
-      label: "Reply All",
+      label: t("Reply All"),
       icon: ReplyAll,
       shortcut: "a",
       action: handleReplyAll,
     },
     {
       id: "forward",
-      label: "Forward",
+      label: t("Forward"),
       icon: Forward,
       shortcut: "f",
       action: handleForward,
@@ -701,7 +832,7 @@ function MessageMenu({
     { id: "sep-1", label: "", separator: true },
     {
       id: "copy-text",
-      label: "Copy Message Text",
+      label: t("Copy Message Text"),
       icon: Copy,
       action: handleCopy,
     },
@@ -710,7 +841,7 @@ function MessageMenu({
           { id: "sep-2", label: "", separator: true },
           {
             id: "view-source",
-            label: "View Source",
+            label: t("View Source"),
             icon: Code,
             action: () => {
               window.dispatchEvent(

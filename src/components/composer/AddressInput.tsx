@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { searchContacts, type DbContact } from "@/services/db/contacts";
+import { useT } from "@/i18n";
 
 interface AddressInputProps {
   label: string;
@@ -14,6 +15,7 @@ export function AddressInput({
   onChange,
   placeholder = "Add recipients...",
 }: AddressInputProps) {
+  const t = useT();
   const [inputValue, setInputValue] = useState("");
   const [suggestions, setSuggestions] = useState<DbContact[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -92,7 +94,7 @@ export function AddressInput({
 
   return (
     <div className="flex items-start gap-2">
-      <span className="text-xs text-text-tertiary pt-1.5 w-8 shrink-0">
+      <span className="text-xs text-text-tertiary pt-1.5 w-10 shrink-0">
         {label}
       </span>
       <div className="flex-1 flex flex-wrap items-center gap-1 min-h-[32px] relative">
@@ -122,7 +124,7 @@ export function AddressInput({
             blurTimerRef.current = setTimeout(() => setShowSuggestions(false), 150);
             if (inputValue.trim()) addAddress(inputValue);
           }}
-          placeholder={addresses.length === 0 ? placeholder : ""}
+          placeholder={addresses.length === 0 ? t(placeholder) : ""}
           aria-label={label}
           className="flex-1 min-w-[120px] bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
         />

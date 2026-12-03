@@ -9,10 +9,12 @@ import {
   type DbSmartFolder,
 } from "@/services/db/smartFolders";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
+import { useT } from "@/i18n";
 
 export function SmartFolderEditor() {
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const reloadStore = useSmartFolderStore((s) => s.loadFolders);
+  const t = useT();
   const [folders, setFolders] = useState<DbSmartFolder[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -95,7 +97,7 @@ export function SmartFolderEditor() {
               {folder.name}
               {folder.is_default === 1 && (
                 <span className="text-[0.625rem] bg-accent/15 text-accent px-1.5 py-0.5 rounded">
-                  Default
+                  {t("Default")}
                 </span>
               )}
             </div>
@@ -107,7 +109,7 @@ export function SmartFolderEditor() {
             <button
               onClick={() => handleEdit(folder)}
               className="p-1 text-text-tertiary hover:text-text-primary"
-              title="Edit"
+              title={t("Edit")}
             >
               <Pencil size={13} />
             </button>
@@ -115,7 +117,7 @@ export function SmartFolderEditor() {
               <button
                 onClick={() => handleDelete(folder.id)}
                 className="p-1 text-text-tertiary hover:text-danger"
-                title="Delete"
+                title={t("Delete")}
               >
                 <Trash2 size={13} />
               </button>
@@ -130,20 +132,20 @@ export function SmartFolderEditor() {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Folder name"
+            placeholder={t("Folder name")}
             className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
           />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search query (e.g. is:unread from:boss)"
+            placeholder={t("Search query (e.g. is:unread from:boss)")}
             className="w-full px-3 py-1.5 bg-bg-tertiary border border-border-primary rounded text-sm text-text-primary outline-none focus:border-accent"
           />
           <div className="flex gap-3">
             <div className="flex-1">
               <label className="text-xs text-text-secondary block mb-1">
-                Icon name
+                {t("Icon name")}
               </label>
               <input
                 type="text"
@@ -158,7 +160,7 @@ export function SmartFolderEditor() {
             </div>
             <div className="flex-1">
               <label className="text-xs text-text-secondary block mb-1">
-                Color (optional)
+                {t("Color (optional)")}
               </label>
               <input
                 type="text"
@@ -176,13 +178,13 @@ export function SmartFolderEditor() {
               disabled={!name.trim() || !query.trim()}
               className="px-3 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50"
             >
-              {editingId ? "Update" : "Save"}
+              {editingId ? t("Update") : t("Save")}
             </button>
             <button
               onClick={resetForm}
               className="px-3 py-1.5 text-xs text-text-secondary hover:text-text-primary rounded-md transition-colors"
             >
-              Cancel
+              {t("Cancel")}
             </button>
           </div>
         </div>
@@ -191,7 +193,7 @@ export function SmartFolderEditor() {
           onClick={() => setShowForm(true)}
           className="text-xs text-accent hover:text-accent-hover"
         >
-          + Add smart folder
+          {t("+ Add smart folder")}
         </button>
       )}
     </div>

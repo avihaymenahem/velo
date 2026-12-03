@@ -254,6 +254,31 @@ describe("GoogleCalendarProvider", () => {
     });
   });
 
+  describe("deleteCalendar", () => {
+    it("deletes the calendar itself", async () => {
+      mockClient.request.mockResolvedValue(undefined);
+
+      await provider.deleteCalendar("cal-1");
+
+      const [url, options] = mockClient.request.mock.calls[0];
+      expect(url).toBe(`${CALENDAR_API_BASE}/calendars/cal-1`);
+      expect(options.method).toBe("DELETE");
+    });
+
+    it("falls back to removing the calendar from the list when the delete is refused", async () => {
+      mockClient.request
+        .mockRejectedValueOnce(new Error("Forbidden"))
+        .mockResolvedValueOnce(undefined);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      await provider.deleteCalendar("user@example.com");
+
+      const [url, options] = mockClient.request.mock.calls[1];
+      expect(url).toBe(`${CALENDAR_API_BASE}/users/me/calendarList/user%40example.com`);
+      expect(options.method).toBe("DELETE");
+    });
+  });
+
   describe("syncEvents", () => {
     it("uses syncToken for incremental sync and handles cancelled events as deletions", async () => {
       mockClient.request.mockResolvedValue({

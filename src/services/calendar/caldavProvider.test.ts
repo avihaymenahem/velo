@@ -1,4 +1,7 @@
 import { CalDAVProvider } from "./caldavProvider";
+import { davFetch } from "./davFetch";
+import { loginCalDavClient } from "./davLogin";
+import { createMockDbAccount } from "@/test/mocks/entities.mock";
 
 const MOCK_ICAL_DATA =
   "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-uid\r\nSUMMARY:Test Event\r\nDTSTART:20240101T100000Z\r\nDTEND:20240101T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
@@ -6,21 +9,21 @@ const MOCK_ICAL_DATA =
 const MOCK_ICAL_DATA_2 =
   "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-uid-2\r\nSUMMARY:Second Event\r\nDTSTART:20240102T140000Z\r\nDTEND:20240102T150000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
 
-const mockLogin = vi.fn().mockResolvedValue(undefined);
 const mockFetchCalendars = vi.fn();
 const mockFetchCalendarObjects = vi.fn();
-const mockCreateCalendarObject = vi.fn().mockResolvedValue(undefined);
-const mockUpdateCalendarObject = vi.fn().mockResolvedValue(undefined);
-const mockDeleteCalendarObject = vi.fn().mockResolvedValue(undefined);
+const mockCreateCalendarObject = vi.fn().mockResolvedValue({ ok: true, status: 201 });
+const mockUpdateCalendarObject = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+const mockDeleteCalendarObject = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+const mockDeleteObject = vi.fn().mockResolvedValue({ ok: true, status: 204 });
 
 vi.mock("tsdav", () => {
   const MockDAVClient = vi.fn(function (this: Record<string, unknown>) {
-    this.login = mockLogin;
     this.fetchCalendars = mockFetchCalendars;
     this.fetchCalendarObjects = mockFetchCalendarObjects;
     this.createCalendarObject = mockCreateCalendarObject;
     this.updateCalendarObject = mockUpdateCalendarObject;
     this.deleteCalendarObject = mockDeleteCalendarObject;
+    this.deleteObject = mockDeleteObject;
   });
   return { DAVClient: MockDAVClient };
 });
@@ -33,6 +36,22 @@ vi.mock("@/services/db/accounts", () => ({
     caldav_username: "user@example.com",
     caldav_password: "secret",
   }),
+}));
+
+vi.mock("./davFetch", () => ({
+  davFetch: vi.fn(),
+}));
+
+vi.mock("./davLogin", () => ({
+  loginCalDavClient: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/services/db/calendars", () => ({
+  getCalendarsForAccount: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock("@/services/db/calendarEvents", () => ({
+  getCalendarEventsInRange: vi.fn().mockResolvedValue([]),
 }));
 
 describe("CalDAVProvider", () => {
@@ -68,6 +87,35 @@ describe("CalDAVProvider", () => {
 
       expect(calendars[0]!.displayName).toBe("Calendar 1");
       expect(calendars[1]!.displayName).toBe("Calendar 2");
+    });
+  });
+
+  describe("getClient", () => {
+    it("normalizes a legacy bare-hostname caldav_url before constructing the client", async () => {
+      const { getAccount } = await import("@/services/db/accounts");
+      const { DAVClient } = await import("tsdav");
+      vi.mocked(getAccount).mockResolvedValueOnce(
+        createMockDbAccount({
+          caldav_url: "caldav.qiye.163.com",
+          caldav_username: "user@example.com",
+          caldav_password: "secret",
+        }),
+      );
+      mockFetchCalendars.mockResolvedValue([]);
+
+      await provider.listCalendars();
+
+      expect(DAVClient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serverUrl: "https://caldav.qiye.163.com",
+          fetch: davFetch,
+        }),
+      );
+      expect(loginCalDavClient).toHaveBeenCalledWith(
+        expect.anything(),
+        { username: "user@example.com", password: "secret" },
+        "https://caldav.qiye.163.com",
+      );
     });
   });
 
@@ -128,16 +176,25 @@ describe("CalDAVProvider", () => {
   });
 
   describe("updateEvent", () => {
-    it("fetches existing, merges updates, and calls updateCalendarObject", async () => {
-      mockFetchCalendarObjects.mockResolvedValue([
-        { data: MOCK_ICAL_DATA, url: "/cal/personal/test-uid.ics", etag: '"old-etag"' },
-      ]);
+    it("patches the existing object with fresh etag, then stores the re-fetched canonical event", async () => {
+      // First GET = pre-edit snapshot; second GET (post-PUT) = server's new state.
+      mockFetchCalendarObjects
+        .mockResolvedValueOnce([
+          { data: MOCK_ICAL_DATA, url: "/cal/personal/test-uid.ics", etag: '"old-etag"' },
+        ])
+        .mockResolvedValueOnce([
+          {
+            data: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-uid\r\nSUMMARY:Updated Event\r\nDTSTART:20240101T100000Z\r\nDTEND:20240101T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR",
+            url: "/cal/personal/test-uid.ics",
+            etag: '"new-etag"',
+          },
+        ]);
 
       const event = await provider.updateEvent(
         "/cal/personal/",
         "/cal/personal/test-uid.ics",
         { summary: "Updated Event" },
-        '"old-etag"',
+        '"stale-caller-etag"',
       );
 
       expect(mockFetchCalendarObjects).toHaveBeenCalledWith({
@@ -145,6 +202,7 @@ describe("CalDAVProvider", () => {
         objectUrls: ["/cal/personal/test-uid.ics"],
       });
 
+      // If-Match uses the etag from the GET, NOT the stale caller value.
       expect(mockUpdateCalendarObject).toHaveBeenCalledWith({
         calendarObject: {
           url: "/cal/personal/test-uid.ics",
@@ -156,6 +214,8 @@ describe("CalDAVProvider", () => {
 
       expect(event.summary).toBe("Updated Event");
       expect(event.remoteEventId).toBe("/cal/personal/test-uid.ics");
+      // Fresh etag from the post-write GET is what we store.
+      expect(event.etag).toBe('"new-etag"');
     });
 
     it("throws when the existing event is not found", async () => {
@@ -165,31 +225,68 @@ describe("CalDAVProvider", () => {
         provider.updateEvent("/cal/personal/", "/cal/personal/missing.ics", { summary: "Nope" }),
       ).rejects.toThrow("Event not found on server");
     });
+
+    it("throws (surfacing the status) when the server rejects the PUT", async () => {
+      mockFetchCalendarObjects.mockResolvedValue([
+        { data: MOCK_ICAL_DATA, url: "/cal/personal/test-uid.ics", etag: '"etag"' },
+      ]);
+      mockUpdateCalendarObject.mockResolvedValueOnce({
+        ok: false,
+        status: 412,
+        statusText: "Precondition Failed",
+        text: async () => "etag mismatch",
+      });
+
+      await expect(
+        provider.updateEvent("/cal/personal/", "/cal/personal/test-uid.ics", { summary: "X" }),
+      ).rejects.toThrow(/CalDAV update event failed \(412/);
+    });
   });
 
   describe("deleteEvent", () => {
-    it("calls deleteCalendarObject with etag", async () => {
+    it("deletes by URL without a conditional If-Match header", async () => {
       await provider.deleteEvent("/cal/personal/", "/cal/personal/test-uid.ics", '"delete-etag"');
 
       expect(mockDeleteCalendarObject).toHaveBeenCalledWith({
-        calendarObject: {
-          url: "/cal/personal/test-uid.ics",
-          etag: '"delete-etag"',
-        },
-        headers: { "If-Match": '"delete-etag"' },
+        calendarObject: { url: "/cal/personal/test-uid.ics" },
       });
     });
 
-    it("calls deleteCalendarObject without etag when not provided", async () => {
-      await provider.deleteEvent("/cal/personal/", "/cal/personal/test-uid.ics");
-
-      expect(mockDeleteCalendarObject).toHaveBeenCalledWith({
-        calendarObject: {
-          url: "/cal/personal/test-uid.ics",
-          etag: undefined,
-        },
-        headers: {},
+    it("throws (surfacing the status) when the server rejects the DELETE", async () => {
+      mockDeleteCalendarObject.mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        statusText: "Forbidden",
+        text: async () => "read-only calendar",
       });
+
+      await expect(
+        provider.deleteEvent("/cal/personal/", "/cal/personal/test-uid.ics", '"etag"'),
+      ).rejects.toThrow(/CalDAV delete event failed \(403/);
+    });
+
+    it("treats a 404/410 (already gone) as a successful delete", async () => {
+      mockDeleteCalendarObject.mockResolvedValueOnce({ ok: false, status: 404, statusText: "Not Found" });
+
+      await expect(
+        provider.deleteEvent("/cal/personal/", "/cal/personal/test-uid.ics", '"etag"'),
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe("deleteCalendar", () => {
+    it("sends a DELETE for the calendar collection URL", async () => {
+      await provider.deleteCalendar("/cal/personal/");
+
+      expect(mockDeleteObject).toHaveBeenCalledWith({ url: "/cal/personal/" });
+    });
+
+    it("throws when the server rejects the delete", async () => {
+      mockDeleteObject.mockResolvedValueOnce({ ok: false, status: 403 });
+
+      await expect(provider.deleteCalendar("/cal/personal/")).rejects.toThrow(
+        "Failed to delete calendar /cal/personal/: 403",
+      );
     });
   });
 
@@ -219,6 +316,28 @@ describe("CalDAVProvider", () => {
       expect(result.newSyncToken).toBeNull();
       expect(result.newCtag).toBeNull();
     });
+
+    it("reports locally-cached events that the full fetch no longer returns as deleted", async () => {
+      const { getCalendarsForAccount } = await import("@/services/db/calendars");
+      const { getCalendarEventsInRange } = await import("@/services/db/calendarEvents");
+      vi.mocked(getCalendarsForAccount).mockResolvedValueOnce([
+        { id: "cal-1", remote_id: "/cal/personal/" } as never,
+      ]);
+      vi.mocked(getCalendarEventsInRange).mockResolvedValueOnce([
+        { calendar_id: "cal-1", remote_event_id: "/cal/personal/test-uid.ics" },
+        { calendar_id: "cal-1", remote_event_id: "/cal/personal/gone.ics" },
+        { calendar_id: "cal-1", remote_event_id: "local-temp-123" },
+        { calendar_id: "cal-2", remote_event_id: "/cal/other/x.ics" },
+      ] as never);
+      mockFetchCalendarObjects.mockResolvedValue([
+        { data: MOCK_ICAL_DATA, url: "/cal/personal/test-uid.ics", etag: '"sync-etag"' },
+      ]);
+
+      const result = await provider.syncEvents("/cal/personal/");
+
+      // Only the in-window, same-calendar, non-temp row missing from the fetch.
+      expect(result.deletedRemoteIds).toEqual(["/cal/personal/gone.ics"]);
+    });
   });
 
   describe("testConnection", () => {
@@ -247,7 +366,7 @@ describe("CalDAVProvider", () => {
     });
 
     it("resets client and returns error message on failure", async () => {
-      mockLogin.mockRejectedValueOnce(new Error("Authentication failed"));
+      vi.mocked(loginCalDavClient).mockRejectedValueOnce(new Error("Authentication failed"));
       // Need a fresh provider so getClient() will attempt login again
       const freshProvider = new CalDAVProvider("acc-1");
 
@@ -259,15 +378,14 @@ describe("CalDAVProvider", () => {
       });
 
       // Verify client was reset by confirming a second call attempts login again
-      mockLogin.mockResolvedValueOnce(undefined);
       mockFetchCalendars.mockResolvedValue([]);
       const retryResult = await freshProvider.testConnection();
       expect(retryResult.success).toBe(true);
-      expect(mockLogin).toHaveBeenCalledTimes(2); // initial fail + retry after client reset
+      expect(loginCalDavClient).toHaveBeenCalledTimes(2); // initial fail + retry after client reset
     });
 
     it("handles non-Error thrown values gracefully", async () => {
-      mockLogin.mockRejectedValueOnce("some string error");
+      vi.mocked(loginCalDavClient).mockRejectedValueOnce("some string error");
       const freshProvider = new CalDAVProvider("acc-1");
 
       const result = await freshProvider.testConnection();

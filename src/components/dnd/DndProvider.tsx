@@ -11,6 +11,7 @@ import {
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { addThreadLabel, removeThreadLabel } from "@/services/emailActions";
+import { useT } from "@/i18n";
 
 // Map sidebar IDs to Gmail label IDs (same as EmailList)
 const LABEL_MAP: Record<string, string> = {
@@ -65,6 +66,7 @@ interface DndProviderProps {
 }
 
 export function DndProvider({ children }: DndProviderProps) {
+  const t = useT();
   const [dragData, setDragData] = useState<DragData | null>(null);
   const removeThreads = useThreadStore((s) => s.removeThreads);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
@@ -119,8 +121,8 @@ export function DndProvider({ children }: DndProviderProps) {
         {dragData && (
           <div className="bg-accent text-white text-sm font-medium px-3 py-1.5 rounded-lg shadow-lg pointer-events-none">
             {dragData.threadIds.length === 1
-              ? "1 conversation"
-              : `${dragData.threadIds.length} conversations`}
+              ? t("1 conversation")
+              : t("{count} conversations", { count: dragData.threadIds.length })}
           </div>
         )}
       </DragOverlay>

@@ -5,11 +5,13 @@ import { upsertThread, setThreadLabels } from "../db/threads";
 import { upsertMessage } from "../db/messages";
 import { upsertAttachment } from "../db/attachments";
 import { updateAccountSyncState } from "../db/accounts";
-import { shouldNotifyForMessage, queueNewEmailNotification } from "../notifications/notificationManager";
+import { withTransaction } from "../db/connection";
+import { shouldNotifyForNewMessage, queueNewEmailNotification } from "../notifications/notificationManager";
 import { applyFiltersToMessages } from "../filters/filterEngine";
 import { getSetting } from "../db/settings";
 import { getMutedThreadIds } from "../db/threads";
 import { getThreadCategory } from "../db/threadCategories";
+import { getThreadPriority } from "../db/threadPriorities";
 import { getVipSenders } from "../db/notificationVips";
 import { getPendingOpsForResource } from "../db/pendingOperations";
 
@@ -20,9 +22,18 @@ async function loadAutoArchiveCategories(): Promise<Set<string>> {
 }
 
 export interface SyncProgress {
-  phase: "labels" | "threads" | "messages" | "done";
+  phase: "labels" | "folders" | "threads" | "messages" | "checking" | "done";
   current: number;
   total: number;
+  /**
+   * Optional overall progress for this account, 0–1. When a sync driver knows
+   * the true phase ordering and costs (e.g. IMAP: folders → messages → threads),
+   * it reports this directly so the bar is monotonic. When omitted, the
+   * aggregator falls back to weighting `current`/`total` by phase.
+   */
+  fraction?: number;
+  /** Folder currently being synced (IMAP), for display. */
+  folder?: string;
 }
 
 export type SyncProgressCallback = (progress: SyncProgress) => void;
@@ -53,20 +64,64 @@ async function processAndStoreThread(
   const isImportant = allLabelIds.has("IMPORTANT");
   const hasAttachments = parsedMessages.some((m) => m.hasAttachments);
 
-  await upsertThread({
-    id: thread.id,
-    accountId,
-    subject: firstMessage.subject,
-    snippet: lastMessage.snippet,
-    lastMessageAt: lastMessage.date,
-    messageCount: parsedMessages.length,
-    isRead,
-    isStarred,
-    isImportant,
-    hasAttachments,
-  });
+  // Store the thread, its labels, messages and attachments in a single
+  // transaction — one fsync per thread instead of one per statement.
+  await withTransaction(async () => {
+    await upsertThread({
+      id: thread.id,
+      accountId,
+      subject: firstMessage.subject,
+      snippet: lastMessage.snippet,
+      lastMessageAt: lastMessage.date,
+      messageCount: parsedMessages.length,
+      isRead,
+      isStarred,
+      isImportant,
+      hasAttachments,
+    });
 
-  await setThreadLabels(accountId, thread.id, [...allLabelIds]);
+    await setThreadLabels(accountId, thread.id, [...allLabelIds]);
+
+    for (const parsed of parsedMessages) {
+      await upsertMessage({
+        id: parsed.id,
+        accountId,
+        threadId: parsed.threadId,
+        fromAddress: parsed.fromAddress,
+        fromName: parsed.fromName,
+        toAddresses: parsed.toAddresses,
+        ccAddresses: parsed.ccAddresses,
+        bccAddresses: parsed.bccAddresses,
+        replyTo: parsed.replyTo,
+        subject: parsed.subject,
+        snippet: parsed.snippet,
+        date: parsed.date,
+        isRead: parsed.isRead,
+        isStarred: parsed.isStarred,
+        bodyHtml: parsed.bodyHtml,
+        bodyText: parsed.bodyText,
+        rawSize: parsed.rawSize,
+        internalDate: parsed.internalDate,
+        listUnsubscribe: parsed.listUnsubscribe,
+        listUnsubscribePost: parsed.listUnsubscribePost,
+        authResults: parsed.authResults,
+      });
+
+      for (const att of parsed.attachments) {
+        await upsertAttachment({
+          id: `${parsed.id}_${att.gmailAttachmentId}`,
+          messageId: parsed.id,
+          accountId,
+          filename: att.filename,
+          mimeType: att.mimeType,
+          size: att.size,
+          gmailAttachmentId: att.gmailAttachmentId,
+          contentId: att.contentId,
+          isInline: att.isInline,
+        });
+      }
+    }
+  });
 
   // Rule-based categorization for inbox threads
   if (allLabelIds.has("INBOX")) {
@@ -74,13 +129,18 @@ async function processAndStoreThread(
     const existing = await getThreadCategoryWithManual(accountId, thread.id);
     // Skip if manually categorized
     if (!existing || !existing.isManual) {
-      const { categorizeByRules } = await import("@/services/categorization/ruleEngine");
-      const category = categorizeByRules({
+      const { classify } = await import("@/services/classifier");
+      const result = classify({
+        threadId: thread.id,
         labelIds: [...allLabelIds],
         fromAddress: lastMessage.fromAddress,
         listUnsubscribe: lastMessage.listUnsubscribe,
       });
-      await setThreadCategory(accountId, thread.id, category, false);
+      const category = result.category;
+      await setThreadCategory(accountId, thread.id, category, false, {
+        source: result.source,
+        matchedRuleId: result.ruleId ?? null,
+      });
 
       // Auto-archive if category matches
       if (client && autoArchiveCategories && autoArchiveCategories.has(category) && category !== "Primary") {
@@ -109,46 +169,6 @@ async function processAndStoreThread(
       }
     }
   }
-
-  await Promise.all(parsedMessages.map(async (parsed) => {
-    await upsertMessage({
-      id: parsed.id,
-      accountId,
-      threadId: parsed.threadId,
-      fromAddress: parsed.fromAddress,
-      fromName: parsed.fromName,
-      toAddresses: parsed.toAddresses,
-      ccAddresses: parsed.ccAddresses,
-      bccAddresses: parsed.bccAddresses,
-      replyTo: parsed.replyTo,
-      subject: parsed.subject,
-      snippet: parsed.snippet,
-      date: parsed.date,
-      isRead: parsed.isRead,
-      isStarred: parsed.isStarred,
-      bodyHtml: parsed.bodyHtml,
-      bodyText: parsed.bodyText,
-      rawSize: parsed.rawSize,
-      internalDate: parsed.internalDate,
-      listUnsubscribe: parsed.listUnsubscribe,
-      listUnsubscribePost: parsed.listUnsubscribePost,
-      authResults: parsed.authResults,
-    });
-
-    await Promise.all(parsed.attachments.map((att) =>
-      upsertAttachment({
-        id: `${parsed.id}_${att.gmailAttachmentId}`,
-        messageId: parsed.id,
-        accountId,
-        filename: att.filename,
-        mimeType: att.mimeType,
-        size: att.size,
-        gmailAttachmentId: att.gmailAttachmentId,
-        contentId: att.contentId,
-        isInline: att.isInline,
-      }),
-    ));
-  }));
 }
 
 /**
@@ -177,7 +197,7 @@ export async function syncLabels(
 export async function initialSync(
   client: GmailClient,
   accountId: string,
-  daysBack = 365,
+  daysBack = 90,
   onProgress?: SyncProgressCallback,
 ): Promise<void> {
   // Phase 1: Sync labels
@@ -289,8 +309,10 @@ export async function deltaSync(
   client: GmailClient,
   accountId: string,
   lastHistoryId: string,
+  onProgress?: SyncProgressCallback,
 ): Promise<void> {
   try {
+    onProgress?.({ phase: "checking", current: 0, total: 0 });
     // Paginate through all history pages
     const affectedThreadIds = new Set<string>();
     const newInboxMessageIds = new Set<string>();
@@ -347,11 +369,15 @@ export async function deltaSync(
       ((await getSetting("notify_categories")) ?? "Primary").split(",").map((s) => s.trim()).filter(Boolean),
     );
     const vipSenders = smartNotifications ? await getVipSenders(accountId) : new Set<string>();
+    const smartNotifyUseJet = (await getSetting("smart_notify_use_jet")) !== "false";
 
     // Re-fetch affected threads in parallel (max 5 concurrent)
     const threadIds = [...affectedThreadIds];
+    const notificationTasks: Promise<void>[] = [];
+    let deltaProgress = 0;
     await parallelLimit(
       threadIds.map((threadId) => async () => {
+        onProgress?.({ phase: "messages", current: ++deltaProgress, total: threadIds.length });
         try {
           // Skip metadata overwrite for threads with pending local changes
           const pendingOps = await getPendingOpsForResource(accountId, threadId);
@@ -383,20 +409,47 @@ export async function deltaSync(
           }
 
           // Send desktop notifications for new unread inbox messages (smart-filtered)
-          // Skip notifications for muted threads
+          // Skip notifications for muted threads. Decided asynchronously so a
+          // local Jet call never blocks storing the rest of the sync.
           for (const parsed of parsedMessages) {
             if (newInboxMessageIds.has(parsed.id) && !mutedThreadIds.has(threadId)) {
               const fromAddr = parsed.fromAddress ?? undefined;
-              if (shouldNotifyForMessage(smartNotifications, notifyCategories, vipSenders, await getThreadCategory(accountId, threadId), fromAddr)) {
-                const sender = parsed.fromName ?? parsed.fromAddress ?? "Unknown";
-                queueNewEmailNotification(
-                  sender,
-                  parsed.subject ?? "",
-                  parsed.threadId,
-                  accountId,
-                  fromAddr,
-                );
-              }
+              notificationTasks.push(
+                (async () => {
+                  try {
+                    const threadPriority = await getThreadPriority(accountId, threadId)
+                      .then((p) => p?.priority ?? null)
+                      .catch(() => null);
+                    const threadCategory = await getThreadCategory(accountId, threadId);
+                    const shouldNotify = await shouldNotifyForNewMessage({
+                      accountId,
+                      threadId,
+                      fromAddress: fromAddr,
+                      fromName: parsed.fromName ?? undefined,
+                      subject: parsed.subject ?? undefined,
+                      snippet: parsed.snippet,
+                      threadCategory,
+                      threadPriority,
+                      smartEnabled: smartNotifications,
+                      allowedCategories: notifyCategories,
+                      vipSenders,
+                      useJet: smartNotifyUseJet,
+                    });
+                    if (shouldNotify) {
+                      const sender = parsed.fromName ?? parsed.fromAddress ?? "Unknown";
+                      queueNewEmailNotification(
+                        sender,
+                        parsed.subject ?? "",
+                        parsed.threadId,
+                        accountId,
+                        fromAddr,
+                      );
+                    }
+                  } catch (err) {
+                    console.error(`Failed to decide notification for thread ${threadId}:`, err);
+                  }
+                })(),
+              );
             }
           }
 
@@ -421,12 +474,8 @@ export async function deltaSync(
       10,
     );
 
+    await Promise.allSettled(notificationTasks);
     await updateAccountSyncState(accountId, latestHistoryId);
-
-    // Fire-and-forget AI categorization for new threads
-    import("@/services/ai/categorizationManager")
-      .then(({ categorizeNewThreads }) => categorizeNewThreads(accountId))
-      .catch((err) => console.error("Categorization error:", err));
   } catch (err) {
     // historyId might be too old — need full re-sync
     const message = err instanceof Error ? err.message : String(err);

@@ -117,9 +117,9 @@ describe("backfillUncategorizedThreads", () => {
     expect(count).toBe(2);
     expect(setThreadCategory).toHaveBeenCalledTimes(2);
     // noreply@ → Updates (UPDATE_PREFIXES)
-    expect(setThreadCategory).toHaveBeenCalledWith("acc1", "t1", "Updates", false);
+    expect(setThreadCategory).toHaveBeenCalledWith("acc1", "t1", "Updates", false, { source: "rules", matchedRuleId: null });
     // facebookmail.com → Social (SOCIAL_DOMAINS)
-    expect(setThreadCategory).toHaveBeenCalledWith("acc1", "t2", "Social", false);
+    expect(setThreadCategory).toHaveBeenCalledWith("acc1", "t2", "Social", false, { source: "rules", matchedRuleId: null });
   });
 
   it("skips already-categorized threads (returns 0 for empty batch)", async () => {
@@ -180,7 +180,7 @@ describe("backfillUncategorizedThreads", () => {
     expect(setThreadCategory).toHaveBeenCalledTimes(batchSize);
     // All from user@example.com -> Primary (default)
     for (let i = 0; i < batchSize; i++) {
-      expect(setThreadCategory).toHaveBeenCalledWith("acc1", `t${i}`, "Primary", false);
+      expect(setThreadCategory).toHaveBeenCalledWith("acc1", `t${i}`, "Primary", false, { source: "rules", matchedRuleId: null });
     }
   });
 });

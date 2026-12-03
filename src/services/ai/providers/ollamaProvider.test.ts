@@ -59,14 +59,17 @@ describe("ollamaProvider", () => {
       });
 
       expect(result).toBe("Hello!");
-      expect(mockCreate).toHaveBeenCalledWith({
-        model: "llama3.2",
-        max_tokens: 1024,
-        messages: [
-          { role: "system", content: "You are helpful" },
-          { role: "user", content: "Hi" },
-        ],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        {
+          model: "llama3.2",
+          max_tokens: 1024,
+          messages: [
+            { role: "system", content: "You are helpful" },
+            { role: "user", content: "Hi" },
+          ],
+        },
+        { signal: undefined },
+      );
     });
 
     it("returns empty string when no content in response", async () => {

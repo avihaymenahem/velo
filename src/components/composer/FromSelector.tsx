@@ -1,4 +1,5 @@
 import type { SendAsAlias } from "@/services/db/sendAsAliases";
+import { useT } from "@/i18n";
 
 interface FromSelectorProps {
   aliases: SendAsAlias[];
@@ -11,12 +12,13 @@ interface FromSelectorProps {
  * Only visible when more than one alias is available.
  */
 export function FromSelector({ aliases, selectedEmail, onChange }: FromSelectorProps) {
+  const t = useT();
   if (aliases.length <= 1) return null;
 
   return (
     <div className="flex items-center gap-2">
-      <span className="text-xs text-text-tertiary w-8 shrink-0">
-        From
+      <span className="text-xs text-text-tertiary w-10 shrink-0">
+        {t("From")}
       </span>
       <select
         value={selectedEmail}

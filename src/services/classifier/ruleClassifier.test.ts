@@ -1,4 +1,4 @@
-import { categorizeByRules, type CategorizationInput } from "./ruleEngine";
+import { categorizeByRules, type CategorizationInput } from "./ruleClassifier";
 
 function input(overrides: Partial<CategorizationInput> = {}): CategorizationInput {
   return {

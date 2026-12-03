@@ -118,6 +118,7 @@ describe("navigate", () => {
   describe("navigateToThread", () => {
     it("should append thread to /mail/$label route", () => {
       mockState.location.pathname = "/mail/inbox";
+      mockState.matches = [{ routeId: "/mail/$label", params: { label: "inbox" } }];
       navigateToThread("thread-abc");
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/mail/$label/thread/$threadId",
@@ -128,6 +129,7 @@ describe("navigate", () => {
 
     it("should append thread to /label/$labelId route", () => {
       mockState.location.pathname = "/label/Label_5";
+      mockState.matches = [{ routeId: "/label/$labelId", params: { labelId: "Label_5" } }];
       navigateToThread("thread-abc");
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/label/$labelId/thread/$threadId",
@@ -138,6 +140,7 @@ describe("navigate", () => {
 
     it("should append thread to /smart-folder/$folderId route", () => {
       mockState.location.pathname = "/smart-folder/sf-1";
+      mockState.matches = [{ routeId: "/smart-folder/$folderId", params: { folderId: "sf-1" } }];
       navigateToThread("thread-abc");
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/smart-folder/$folderId/thread/$threadId",
@@ -148,6 +151,7 @@ describe("navigate", () => {
 
     it("should fallback to inbox when on unknown route", () => {
       mockState.location.pathname = "/settings/general";
+      mockState.matches = [{ routeId: "/settings/$tab", params: { tab: "general" } }];
       navigateToThread("thread-abc");
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/mail/$label/thread/$threadId",
@@ -158,11 +162,52 @@ describe("navigate", () => {
     it("should preserve search params when navigating to thread", () => {
       mockState.location.pathname = "/mail/inbox";
       mockState.location.search = { category: "Updates" };
+      mockState.matches = [{ routeId: "/mail/$label", params: { label: "inbox" } }];
       navigateToThread("thread-abc");
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/mail/$label/thread/$threadId",
         params: { label: "inbox", threadId: "thread-abc" },
         search: { category: "Updates" },
+      });
+    });
+
+    it("should use the decoded labelId for label ids containing slashes (IMAP folders)", () => {
+      // Regression: IMAP folder labels have ids like "folder-INBOX/SSL证书".
+      // The pathname keeps the id URL-encoded (%2F), so the id must come from
+      // the decoded route match params — not from the raw pathname.
+      mockState.location.pathname = "/label/folder-INBOX%2FSSL证书";
+      mockState.matches = [
+        { routeId: "/label/$labelId", params: { labelId: "folder-INBOX/SSL证书" } },
+      ];
+      navigateToThread("thread-abc");
+      expect(mockNavigate).toHaveBeenCalledWith({
+        to: "/label/$labelId/thread/$threadId",
+        params: { labelId: "folder-INBOX/SSL证书", threadId: "thread-abc" },
+        search: {},
+      });
+    });
+
+    it("should keep the decoded labelId when switching threads from a thread route", () => {
+      mockState.location.pathname = "/label/folder-INBOX%2FSSL证书/thread/t-1";
+      mockState.matches = [
+        { routeId: "/label/$labelId", params: { labelId: "folder-INBOX/SSL证书" } },
+        { routeId: "/label/$labelId/thread/$threadId", params: { labelId: "folder-INBOX/SSL证书", threadId: "t-1" } },
+      ];
+      navigateToThread("thread-abc");
+      expect(mockNavigate).toHaveBeenCalledWith({
+        to: "/label/$labelId/thread/$threadId",
+        params: { labelId: "folder-INBOX/SSL证书", threadId: "thread-abc" },
+        search: {},
+      });
+    });
+
+    it("should fallback to inbox when matches are empty on a label route", () => {
+      mockState.location.pathname = "/label/Label_5";
+      mockState.matches = [];
+      navigateToThread("thread-abc");
+      expect(mockNavigate).toHaveBeenCalledWith({
+        to: "/mail/$label/thread/$threadId",
+        params: { label: "inbox", threadId: "thread-abc" },
       });
     });
   });
@@ -189,6 +234,9 @@ describe("navigate", () => {
     it("should go to parent /mail/$label from /mail/$label/thread/$threadId", () => {
       mockState.location.pathname = "/mail/inbox/thread/t-1";
       mockState.location.search = {};
+      mockState.matches = [
+        { routeId: "/mail/$label/thread/$threadId", params: { label: "inbox", threadId: "t-1" } },
+      ];
       navigateBack();
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/mail/$label",
@@ -200,6 +248,9 @@ describe("navigate", () => {
     it("should go to parent /label/$labelId from thread route", () => {
       mockState.location.pathname = "/label/Label_5/thread/t-1";
       mockState.location.search = {};
+      mockState.matches = [
+        { routeId: "/label/$labelId/thread/$threadId", params: { labelId: "Label_5", threadId: "t-1" } },
+      ];
       navigateBack();
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/label/$labelId",
@@ -211,6 +262,9 @@ describe("navigate", () => {
     it("should go to parent /smart-folder/$folderId from thread route", () => {
       mockState.location.pathname = "/smart-folder/sf-1/thread/t-1";
       mockState.location.search = {};
+      mockState.matches = [
+        { routeId: "/smart-folder/$folderId/thread/$threadId", params: { folderId: "sf-1", threadId: "t-1" } },
+      ];
       navigateBack();
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/smart-folder/$folderId",
@@ -221,6 +275,7 @@ describe("navigate", () => {
 
     it("should go to inbox when not on a thread route", () => {
       mockState.location.pathname = "/calendar";
+      mockState.matches = [{ routeId: "/calendar", params: {} }];
       navigateBack();
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/mail/$label",
@@ -231,11 +286,31 @@ describe("navigate", () => {
     it("should preserve search params when navigating back", () => {
       mockState.location.pathname = "/mail/inbox/thread/t-1";
       mockState.location.search = { category: "Social" };
+      mockState.matches = [
+        { routeId: "/mail/$label/thread/$threadId", params: { label: "inbox", threadId: "t-1" } },
+      ];
       navigateBack();
       expect(mockNavigate).toHaveBeenCalledWith({
         to: "/mail/$label",
         params: { label: "inbox" },
         search: { category: "Social" },
+      });
+    });
+
+    it("should use the decoded labelId when going back from a slash-containing label thread route", () => {
+      // Regression: IMAP folder labels have ids like "folder-INBOX/SSL证书",
+      // URL-encoded as %2F in the pathname. Going back to the list must pass
+      // the decoded id, otherwise the list shows 0 conversations.
+      mockState.location.pathname = "/label/folder-INBOX%2FSSL证书/thread/t-1";
+      mockState.location.search = {};
+      mockState.matches = [
+        { routeId: "/label/$labelId/thread/$threadId", params: { labelId: "folder-INBOX/SSL证书", threadId: "t-1" } },
+      ];
+      navigateBack();
+      expect(mockNavigate).toHaveBeenCalledWith({
+        to: "/label/$labelId",
+        params: { labelId: "folder-INBOX/SSL证书" },
+        search: {},
       });
     });
   });

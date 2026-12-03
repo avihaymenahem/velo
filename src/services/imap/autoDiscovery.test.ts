@@ -2,10 +2,13 @@ import { describe, it, expect } from "vitest";
 import {
   extractDomain,
   findWellKnownProvider,
+  findProviderPresetByEmail,
   guessServerSettings,
   discoverSettings,
   getDefaultSmtpPort,
   getDefaultImapPort,
+  isNetEaseImapHost,
+  providerPresets,
 } from "./autoDiscovery";
 
 describe("extractDomain", () => {
@@ -117,6 +120,40 @@ describe("findWellKnownProvider", () => {
     expect(s1).not.toBe(s2);
     expect(s1).toEqual(s2);
   });
+
+  it("returns settings for 163.com (NetEase personal)", () => {
+    const result = findWellKnownProvider("163.com");
+    expect(result).not.toBeNull();
+    expect(result!.settings.imapHost).toBe("imap.163.com");
+    expect(result!.settings.imapPort).toBe(993);
+    expect(result!.settings.imapSecurity).toBe("ssl");
+    expect(result!.settings.smtpHost).toBe("smtp.163.com");
+    expect(result!.settings.smtpPort).toBe(465);
+    expect(result!.settings.smtpSecurity).toBe("ssl");
+    expect(result!.authMethods).toEqual(["password"]);
+  });
+
+  it("returns settings for 126.com and yeah.net (NetEase personal aliases)", () => {
+    expect(findWellKnownProvider("126.com")!.settings.imapHost).toBe("imap.163.com");
+    expect(findWellKnownProvider("yeah.net")!.settings.imapHost).toBe("imap.163.com");
+  });
+
+  it("returns settings for qiye.163.com (NetEase enterprise)", () => {
+    const result = findWellKnownProvider("qiye.163.com");
+    expect(result).not.toBeNull();
+    expect(result!.settings.imapHost).toBe("imaphz.qiye.163.com");
+    expect(result!.settings.imapPort).toBe(993);
+    expect(result!.settings.smtpHost).toBe("smtphz.qiye.163.com");
+    expect(result!.settings.smtpPort).toBe(465);
+  });
+
+  it("returns settings for qq.com", () => {
+    const result = findWellKnownProvider("qq.com");
+    expect(result).not.toBeNull();
+    expect(result!.settings.imapHost).toBe("imap.qq.com");
+    expect(result!.settings.smtpHost).toBe("smtp.qq.com");
+    expect(result!.authMethods).toEqual(["password"]);
+  });
 });
 
 describe("guessServerSettings", () => {
@@ -172,6 +209,101 @@ describe("discoverSettings", () => {
     const result = discoverSettings("user@me.com");
     expect(result).not.toBeNull();
     expect(result!.settings.imapHost).toBe("imap.mail.me.com");
+  });
+
+  it("returns NetEase settings for 163.com emails", () => {
+    const result = discoverSettings("user@163.com");
+    expect(result).not.toBeNull();
+    expect(result!.settings.imapHost).toBe("imap.163.com");
+    expect(result!.settings.smtpHost).toBe("smtp.163.com");
+  });
+});
+
+describe("providerPresets", () => {
+  it("contains the five quick-pick presets", () => {
+    expect(providerPresets.map((p) => p.id)).toEqual([
+      "netease-enterprise",
+      "netease-personal",
+      "qq",
+      "tencent-exmail",
+      "aliyun-mail",
+    ]);
+  });
+
+  it("every preset has complete SSL server settings", () => {
+    for (const preset of providerPresets) {
+      expect(preset.settings.imapPort).toBe(993);
+      expect(preset.settings.imapSecurity).toBe("ssl");
+      expect(preset.settings.smtpPort).toBe(465);
+      expect(preset.settings.smtpSecurity).toBe("ssl");
+      expect(preset.settings.imapHost).toBeTruthy();
+      expect(preset.settings.smtpHost).toBeTruthy();
+    }
+  });
+
+  it("auth-code providers have a hint and a webmail URL", () => {
+    for (const preset of providerPresets.filter((p) => p.requiresAuthCode)) {
+      expect(preset.authCodeHint).toBeTruthy();
+      expect(preset.authCodeUrl).toMatch(/^https:\/\//);
+    }
+  });
+});
+
+describe("findProviderPresetByEmail", () => {
+  it("matches 163.com to the NetEase personal preset", () => {
+    const preset = findProviderPresetByEmail("user@163.com");
+    expect(preset).not.toBeNull();
+    expect(preset!.id).toBe("netease-personal");
+    expect(preset!.requiresAuthCode).toBe(true);
+  });
+
+  it("matches qiye.163.com to the NetEase enterprise preset", () => {
+    const preset = findProviderPresetByEmail("user@qiye.163.com");
+    expect(preset).not.toBeNull();
+    expect(preset!.id).toBe("netease-enterprise");
+    expect(preset!.settings.imapHost).toBe("imaphz.qiye.163.com");
+  });
+
+  it("matches qq.com to the QQ preset", () => {
+    expect(findProviderPresetByEmail("user@qq.com")!.id).toBe("qq");
+  });
+
+  it("returns null for custom company domains", () => {
+    expect(findProviderPresetByEmail("user@mycompany.com")).toBeNull();
+  });
+
+  it("returns null for invalid emails", () => {
+    expect(findProviderPresetByEmail("not-an-email")).toBeNull();
+    expect(findProviderPresetByEmail("")).toBeNull();
+  });
+});
+
+describe("isNetEaseImapHost", () => {
+  it("matches current and legacy enterprise hosts", () => {
+    expect(isNetEaseImapHost("imaphz.qiye.163.com")).toBe(true);
+    expect(isNetEaseImapHost("imap.qiye.163.com")).toBe(true);
+    expect(isNetEaseImapHost("hwimap.qiye.163.com")).toBe(true);
+  });
+
+  it("matches personal mailbox hosts", () => {
+    expect(isNetEaseImapHost("imap.163.com")).toBe(true);
+    expect(isNetEaseImapHost("imap.126.com")).toBe(true);
+    expect(isNetEaseImapHost("imap.yeah.net")).toBe(true);
+  });
+
+  it("is case insensitive and trims whitespace", () => {
+    expect(isNetEaseImapHost("  IMAPHZ.QIYE.163.COM  ")).toBe(true);
+  });
+
+  it("does not match other providers", () => {
+    expect(isNetEaseImapHost("imap.example.com")).toBe(false);
+    expect(isNetEaseImapHost("imap.qq.com")).toBe(false);
+    expect(isNetEaseImapHost("imap.gmail.com")).toBe(false);
+  });
+
+  it("does not match look-alike domains", () => {
+    expect(isNetEaseImapHost("imap.qiye.163.com.evil.io")).toBe(false);
+    expect(isNetEaseImapHost("imaphz.qiye.163.com.evil.io")).toBe(false);
   });
 });
 

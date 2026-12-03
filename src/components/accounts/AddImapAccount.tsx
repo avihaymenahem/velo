@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft,
@@ -13,16 +13,28 @@ import {
   KeyRound,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
-import { insertImapAccount, insertOAuthImapAccount } from "@/services/db/accounts";
+import {
+  getAllAccounts,
+  insertImapAccount,
+  insertOAuthImapAccount,
+  updateAccountShared,
+  type DbAccount,
+} from "@/services/db/accounts";
 import { useAccountStore } from "@/stores/accountStore";
 import {
   discoverSettings,
+  findProviderPresetByEmail,
   getDefaultImapPort,
   getDefaultSmtpPort,
+  providerPresets,
+  type ProviderPreset,
   type SecurityType,
 } from "@/services/imap/autoDiscovery";
+import { interpretImapError } from "@/services/imap/errorHints";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getOAuthProvider } from "@/services/oauth/providers";
 import { startProviderOAuthFlow } from "@/services/oauth/oauthFlow";
+import { useT } from "@/i18n";
 
 interface AddImapAccountProps {
   onClose: () => void;
@@ -37,6 +49,7 @@ interface FormState {
   email: string;
   displayName: string;
   imapUsername: string;
+  isShared: boolean;
   imapHost: string;
   imapPort: number;
   imapSecurity: SecurityType;
@@ -62,6 +75,7 @@ const initialFormState: FormState = {
   email: "",
   displayName: "",
   imapUsername: "",
+  isShared: false,
   imapHost: "",
   imapPort: 993,
   imapSecurity: "ssl",
@@ -125,12 +139,22 @@ export function AddImapAccount({
   const [imapTest, setImapTest] = useState<TestStatus>({ state: "idle" });
   const [smtpTest, setSmtpTest] = useState<TestStatus>({ state: "idle" });
   const [saving, setSaving] = useState(false);
+  const [existingAccounts, setExistingAccounts] = useState<DbAccount[]>([]);
+  const [reuseSourceId, setReuseSourceId] = useState("");
+
+  useEffect(() => {
+    getAllAccounts()
+      .then((rows) => setExistingAccounts(rows.filter((row) => row.provider === "imap")))
+      .catch(() => setExistingAccounts([]));
+  }, []);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [discoveryApplied, setDiscoveryApplied] = useState(false);
+  const [activePreset, setActivePreset] = useState<ProviderPreset | null>(null);
   const [oauthConnecting, setOauthConnecting] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [detectedAuthMethods, setDetectedAuthMethods] = useState<AuthMode[]>(["password"]);
   const [detectedOAuthProviderId, setDetectedOAuthProviderId] = useState<string | null>(null);
+  const t = useT();
 
   const addAccount = useAccountStore((s) => s.addAccount);
 
@@ -145,6 +169,8 @@ export function AddImapAccount({
 
   const handleEmailBlur = useCallback(() => {
     if (discoveryApplied) return;
+    const preset = findProviderPresetByEmail(form.email);
+    if (preset) setActivePreset(preset);
     const result = discoverSettings(form.email);
     if (result && !form.imapHost && !form.smtpHost) {
       setForm((prev) => ({
@@ -165,6 +191,24 @@ export function AddImapAccount({
       setDiscoveryApplied(true);
     }
   }, [form.email, form.imapHost, form.smtpHost, discoveryApplied]);
+
+  const handlePresetSelect = useCallback((preset: ProviderPreset) => {
+    setForm((prev) => ({
+      ...prev,
+      imapHost: preset.settings.imapHost,
+      imapPort: preset.settings.imapPort,
+      imapSecurity: preset.settings.imapSecurity,
+      smtpHost: preset.settings.smtpHost,
+      smtpPort: preset.settings.smtpPort,
+      smtpSecurity: preset.settings.smtpSecurity,
+      acceptInvalidCerts: false,
+      authMode: "password",
+    }));
+    setDetectedAuthMethods(["password"]);
+    setDetectedOAuthProviderId(null);
+    setDiscoveryApplied(true);
+    setActivePreset(preset);
+  }, []);
 
   const handleImapSecurityChange = useCallback(
     (security: SecurityType) => {
@@ -242,12 +286,12 @@ export function AddImapAccount({
   const handleOAuthConnect = async (providerId: string) => {
     const provider = getOAuthProvider(providerId);
     if (!provider) {
-      setOauthError(`Unknown provider: ${providerId}`);
+      setOauthError(t("Unknown provider: {provider}", { provider: providerId }));
       return;
     }
 
     if (!form.oauthClientId.trim()) {
-      setOauthError("Please enter a Client ID first.");
+      setOauthError(t("Please enter a Client ID first."));
       return;
     }
 
@@ -341,6 +385,24 @@ export function AddImapAccount({
     await Promise.all([testImapConnection(), testSmtpConnection()]);
   };
 
+  const handleReuseAccount = (accountId: string) => {
+    setReuseSourceId(accountId);
+    const source = existingAccounts.find((a) => a.id === accountId);
+    if (!source) return;
+    setForm((prev) => ({
+      ...prev,
+      imapHost: source.imap_host ?? prev.imapHost,
+      imapPort: source.imap_port ?? prev.imapPort,
+      imapSecurity: (source.imap_security as SecurityType) ?? prev.imapSecurity,
+      smtpHost: source.smtp_host ?? prev.smtpHost,
+      smtpPort: source.smtp_port ?? prev.smtpPort,
+      smtpSecurity: (source.smtp_security as SecurityType) ?? prev.smtpSecurity,
+      password: source.imap_password ?? prev.password,
+      acceptInvalidCerts: source.accept_invalid_certs === 1,
+    }));
+    if (currentStep === "basic" && !isOAuth) setCurrentStep("imap");
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSaveError(null);
@@ -387,7 +449,12 @@ export function AddImapAccount({
           password: form.samePassword ? form.password : form.password,
           imapUsername,
           acceptInvalidCerts: form.acceptInvalidCerts,
+          isShared: form.isShared,
         });
+      }
+
+      if (isOAuth && form.isShared) {
+        await updateAccountShared(accountId, true);
       }
 
       addAccount({
@@ -428,7 +495,7 @@ export function AddImapAccount({
               }`}
             >
               {stepIcons[step]}
-              <span className="hidden sm:inline">{stepLabels[step]}</span>
+              <span className="hidden sm:inline">{t(stepLabels[step])}</span>
             </div>
           </div>
         );
@@ -442,7 +509,7 @@ export function AddImapAccount({
 
     return (
       <div className="mb-4">
-        <label className={labelClass}>Authentication Method</label>
+        <label className={labelClass}>{t("Authentication Method")}</label>
         <div className="flex gap-2">
           {detectedAuthMethods.includes("password") && (
             <button
@@ -455,7 +522,7 @@ export function AddImapAccount({
               }`}
             >
               <KeyRound className="w-4 h-4" />
-              Password
+              {t("Password")}
             </button>
           )}
           <button
@@ -488,28 +555,28 @@ export function AddImapAccount({
       <div className="space-y-3">
         <div>
           <label htmlFor="oauth-client-id" className={labelClass}>
-            Client ID
+            {t("Client ID")}
           </label>
           <input
             id="oauth-client-id"
             type="text"
             value={form.oauthClientId}
             onChange={(e) => updateForm("oauthClientId", e.target.value)}
-            placeholder={`${providerName} app Client ID`}
+            placeholder={t("{name} app Client ID", { name: providerName })}
             className={inputClass}
             disabled={hasOAuthTokens}
           />
         </div>
         <div>
           <label htmlFor="oauth-client-secret" className={labelClass}>
-            Client Secret (optional)
+            {t("Client Secret (optional)")}
           </label>
           <input
             id="oauth-client-secret"
             type="password"
             value={form.oauthClientSecret}
             onChange={(e) => updateForm("oauthClientSecret", e.target.value)}
-            placeholder="Leave blank for public clients"
+            placeholder={t("Leave blank for public clients")}
             className={inputClass}
             disabled={hasOAuthTokens}
           />
@@ -519,7 +586,7 @@ export function AddImapAccount({
           <div className="flex items-center gap-2 p-3 rounded-lg bg-success/10 border border-success/20">
             <CheckCircle2 className="w-4 h-4 text-success flex-shrink-0" />
             <div className="text-sm text-success">
-              Connected as <span className="font-medium">{form.oauthEmail}</span>
+              {t("Connected as")} <span className="font-medium">{form.oauthEmail}</span>
             </div>
           </div>
         ) : (
@@ -531,12 +598,12 @@ export function AddImapAccount({
             {oauthConnecting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Connecting...
+                {t("Connecting...")}
               </>
             ) : (
               <>
                 <ShieldCheck className="w-4 h-4" />
-                Sign in with {providerName}
+                {t("Sign in with {provider}", { provider: providerName })}
               </>
             )}
           </button>
@@ -549,12 +616,12 @@ export function AddImapAccount({
         )}
 
         <p className="text-xs text-text-tertiary">
-          You need to register an app with {providerName} to get a Client ID.{" "}
+          {t("You need to register an app with {provider} to get a Client ID.", { provider: providerName })}{" "}
           {providerId === "microsoft" && (
-            <>Register at the Azure Portal (App Registrations) with redirect URI <code className="text-accent">http://127.0.0.1:17248</code>.</>
+            <>{t("Register at the Azure Portal (App Registrations) with redirect URI")} <code className="text-accent">http://127.0.0.1:17248</code>.</>
           )}
           {providerId === "yahoo" && (
-            <>Register at the Yahoo Developer Network with redirect URI <code className="text-accent">http://127.0.0.1:17248</code>.</>
+            <>{t("Register at the Yahoo Developer Network with redirect URI")} <code className="text-accent">http://127.0.0.1:17248</code>.</>
           )}
         </p>
       </div>
@@ -565,7 +632,7 @@ export function AddImapAccount({
     <div className="space-y-4">
       <div>
         <label htmlFor="imap-email" className={labelClass}>
-          Email Address
+          {t("Email Address")}
         </label>
         <input
           id="imap-email"
@@ -580,7 +647,42 @@ export function AddImapAccount({
         />
       </div>
 
+      <div>
+        <label className={labelClass}>{t("Common Providers")}</label>
+        <div className="flex flex-wrap gap-2">
+          {providerPresets.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => handlePresetSelect(preset)}
+              className={`px-3 py-1.5 text-xs rounded-full border transition-colors ${
+                activePreset?.id === preset.id
+                  ? "border-accent bg-accent/10 text-accent"
+                  : "border-border-primary bg-bg-secondary text-text-secondary hover:bg-bg-hover"
+              }`}
+            >
+              {t(preset.label)}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {renderAuthModeSelector()}
+
+      <label className="flex items-start gap-2 p-3 rounded-lg border border-border-primary bg-bg-secondary cursor-pointer">
+        <input
+          type="checkbox"
+          checked={form.isShared}
+          onChange={(e) => updateForm("isShared", e.target.checked)}
+          className="mt-0.5 accent-[var(--color-accent)]"
+        />
+        <span>
+          <span className="text-sm text-text-primary block">{t("This is a shared mailbox")}</span>
+          <span className="text-xs text-text-tertiary">
+            {t("For addresses like support@ or hr@ that several people read. It signs in as its own account and sits next to your other addresses from the same server.")}
+          </span>
+        </span>
+      </label>
 
       {isOAuth ? (
         renderOAuthSection()
@@ -588,48 +690,68 @@ export function AddImapAccount({
         <>
           <div>
             <label htmlFor="imap-display-name" className={labelClass}>
-              Display Name (optional)
+              {t("Display Name (optional)")}
             </label>
             <input
               id="imap-display-name"
               type="text"
               value={form.displayName}
               onChange={(e) => updateForm("displayName", e.target.value)}
-              placeholder="Your Name"
+              placeholder={t("Your Name")}
               className={inputClass}
             />
           </div>
           <div>
             <label htmlFor="imap-username" className={labelClass}>
-              Username (optional)
+              {t("Username (optional)")}
             </label>
             <input
               id="imap-username"
               type="text"
               value={form.imapUsername}
               onChange={(e) => updateForm("imapUsername", e.target.value)}
-              placeholder="Leave blank to use your email address"
+              placeholder={t("Leave blank to use your email address")}
               className={inputClass}
             />
             <p className="text-xs text-text-tertiary mt-1">
-              Only needed if your login username differs from your email address.
+              {t("Only needed if your login username differs from your email address.")}
             </p>
           </div>
           <div>
             <label htmlFor="imap-password" className={labelClass}>
-              Password
+              {t("Password")}
             </label>
             <input
               id="imap-password"
               type="password"
               value={form.password}
               onChange={(e) => updateForm("password", e.target.value)}
-              placeholder="Enter your email password or app password"
+              placeholder={t("Enter your email password or app password")}
               className={inputClass}
             />
             <p className="text-xs text-text-tertiary mt-1">
-              If your provider requires it, use an app-specific password.
+              {t("If your provider requires it, use an app-specific password.")}
             </p>
+            {activePreset?.requiresAuthCode && (
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-warning/10 border border-warning/20 mt-2">
+                <KeyRound className="w-4 h-4 text-warning flex-shrink-0 mt-0.5" />
+                <div className="text-xs text-text-secondary leading-relaxed">
+                  <p>{t("This provider requires a client authorization code instead of your login password.")}</p>
+                  {activePreset.authCodeHint && <p className="mt-1">{t(activePreset.authCodeHint)}</p>}
+                  {activePreset.authCodeUrl && (
+                    <button
+                      type="button"
+                      className="text-accent hover:underline mt-1"
+                      onClick={() => {
+                        openUrl(activePreset.authCodeUrl!).catch(() => {});
+                      }}
+                    >
+                      {t("Open webmail")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -637,14 +759,14 @@ export function AddImapAccount({
       {isOAuth && hasOAuthTokens && (
         <div>
           <label htmlFor="imap-display-name" className={labelClass}>
-            Display Name (optional)
+            {t("Display Name (optional)")}
           </label>
           <input
             id="imap-display-name"
             type="text"
             value={form.displayName}
             onChange={(e) => updateForm("displayName", e.target.value)}
-            placeholder="Your Name"
+            placeholder={t("Your Name")}
             className={inputClass}
           />
         </div>
@@ -654,14 +776,37 @@ export function AddImapAccount({
 
   const renderImapStep = () => (
     <div className="space-y-4">
+      {!isOAuth && existingAccounts.length > 0 && (
+        <div>
+          <label htmlFor="imap-reuse" className={labelClass}>
+            {t("Copy settings from an existing account")}
+          </label>
+          <select
+            id="imap-reuse"
+            value={reuseSourceId}
+            onChange={(e) => handleReuseAccount(e.target.value)}
+            className={inputClass}
+          >
+            <option value="">{t("Choose an account (optional)")}</option>
+            {existingAccounts.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.display_name || account.email}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-text-tertiary mt-1">
+            {t("Fills in both servers and the password saved for that account.")}
+          </p>
+        </div>
+      )}
       {isOAuth && (
         <p className="text-xs text-text-tertiary">
-          Server settings have been auto-configured for your provider. You can adjust them if needed.
+          {t("Server settings have been auto-configured for your provider. You can adjust them if needed.")}
         </p>
       )}
       <div>
         <label htmlFor="imap-host" className={labelClass}>
-          IMAP Server
+          {t("IMAP Server")}
         </label>
         <input
           id="imap-host"
@@ -676,7 +821,7 @@ export function AddImapAccount({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label htmlFor="imap-port" className={labelClass}>
-            Port
+            {t("Port")}
           </label>
           <input
             id="imap-port"
@@ -690,7 +835,7 @@ export function AddImapAccount({
         </div>
         <div>
           <label htmlFor="imap-security" className={labelClass}>
-            Security
+            {t("Security")}
           </label>
           <select
             id="imap-security"
@@ -702,7 +847,7 @@ export function AddImapAccount({
           >
             <option value="ssl">SSL/TLS</option>
             <option value="starttls">STARTTLS</option>
-            <option value="none">None</option>
+            <option value="none">{t("None")}</option>
           </select>
         </div>
       </div>
@@ -718,11 +863,11 @@ export function AddImapAccount({
           htmlFor="accept-invalid-certs"
           className="text-sm text-text-secondary"
         >
-          Accept self-signed certificates
+          {t("Accept self-signed certificates")}
         </label>
       </div>
       <p className="text-xs text-text-tertiary -mt-2 ml-6">
-        Enable for local mail bridges like ProtonMail Bridge
+        {t("Enable for local mail bridges like ProtonMail Bridge")}
       </p>
     </div>
   );
@@ -731,12 +876,12 @@ export function AddImapAccount({
     <div className="space-y-4">
       {isOAuth && (
         <p className="text-xs text-text-tertiary">
-          Server settings have been auto-configured for your provider. You can adjust them if needed.
+          {t("Server settings have been auto-configured for your provider. You can adjust them if needed.")}
         </p>
       )}
       <div>
         <label htmlFor="smtp-host" className={labelClass}>
-          SMTP Server
+          {t("SMTP Server")}
         </label>
         <input
           id="smtp-host"
@@ -751,7 +896,7 @@ export function AddImapAccount({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label htmlFor="smtp-port" className={labelClass}>
-            Port
+            {t("Port")}
           </label>
           <input
             id="smtp-port"
@@ -765,7 +910,7 @@ export function AddImapAccount({
         </div>
         <div>
           <label htmlFor="smtp-security" className={labelClass}>
-            Security
+            {t("Security")}
           </label>
           <select
             id="smtp-security"
@@ -777,7 +922,7 @@ export function AddImapAccount({
           >
             <option value="ssl">SSL/TLS</option>
             <option value="starttls">STARTTLS</option>
-            <option value="none">None</option>
+            <option value="none">{t("None")}</option>
           </select>
         </div>
       </div>
@@ -795,20 +940,20 @@ export function AddImapAccount({
               htmlFor="smtp-same-password"
               className="text-sm text-text-secondary"
             >
-              Use same password as IMAP
+              {t("Use same password as IMAP")}
             </label>
           </div>
           {!form.samePassword && (
             <div>
               <label htmlFor="smtp-password" className={labelClass}>
-                SMTP Password
+                {t("SMTP Password")}
               </label>
               <input
                 id="smtp-password"
                 type="password"
                 value={form.smtpPassword}
                 onChange={(e) => updateForm("smtpPassword", e.target.value)}
-                placeholder="SMTP password"
+                placeholder={t("SMTP password")}
                 className={inputClass}
               />
             </div>
@@ -830,6 +975,11 @@ export function AddImapAccount({
         <div className="w-4 h-4 rounded-full border-2 border-border-primary" />
       );
 
+    const errorHint =
+      status.state === "error" && status.message
+        ? interpretImapError(status.message, activePreset?.requiresAuthCode ?? false)
+        : null;
+
     return (
       <div className="flex items-start gap-3 p-3 rounded-lg bg-bg-secondary border border-border-primary">
         <div className="mt-0.5">{icon}</div>
@@ -848,6 +998,9 @@ export function AddImapAccount({
               {status.message}
             </div>
           )}
+          {errorHint && (
+            <div className="text-xs mt-1 text-warning">{t(errorHint)}</div>
+          )}
         </div>
       </div>
     );
@@ -856,12 +1009,12 @@ export function AddImapAccount({
   const renderTestStep = () => (
     <div className="space-y-4">
       <div className="text-sm text-text-secondary mb-2">
-        Test your connection settings before adding the account.
+        {t("Test your connection settings before adding the account.")}
       </div>
 
       <div className="space-y-3">
-        {renderTestResult("IMAP Connection", imapTest)}
-        {renderTestResult("SMTP Connection", smtpTest)}
+        {renderTestResult(t("IMAP Connection"), imapTest)}
+        {renderTestResult(t("SMTP Connection"), smtpTest)}
       </div>
 
       <button
@@ -870,10 +1023,10 @@ export function AddImapAccount({
         className="w-full px-4 py-2 text-sm bg-bg-secondary border border-border-primary rounded-lg text-text-primary hover:bg-bg-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {imapTest.state === "testing" || smtpTest.state === "testing"
-          ? "Testing..."
+          ? t("Testing...")
           : imapTest.state === "idle" && smtpTest.state === "idle"
-            ? "Test Connection"
-            : "Re-test Connection"}
+            ? t("Test Connection")
+            : t("Re-test Connection")}
       </button>
 
       {saveError && (
@@ -901,7 +1054,7 @@ export function AddImapAccount({
     <Modal
       isOpen={true}
       onClose={onClose}
-      title="Add IMAP/SMTP Account"
+      title={t("Add IMAP/SMTP Account")}
       width="w-full max-w-lg"
     >
       <div className="p-4" onKeyDown={handleKeyDown}>
@@ -914,7 +1067,7 @@ export function AddImapAccount({
             className="flex items-center gap-1 px-3 py-2 text-sm text-text-secondary hover:text-text-primary transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back
+            {t("Back")}
           </button>
 
           <div className="flex gap-2">
@@ -922,7 +1075,7 @@ export function AddImapAccount({
               onClick={onClose}
               className="px-4 py-2 text-sm text-text-secondary hover:text-text-primary transition-colors"
             >
-              Cancel
+              {t("Cancel")}
             </button>
 
             {currentStep === "test" ? (
@@ -931,7 +1084,7 @@ export function AddImapAccount({
                 disabled={!bothTestsPassed || saving}
                 className="px-4 py-2 text-sm bg-accent text-white rounded-lg hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {saving ? "Adding..." : "Add Account"}
+                {saving ? t("Adding...") : t("Add Account")}
               </button>
             ) : (
               <button
@@ -939,7 +1092,7 @@ export function AddImapAccount({
                 disabled={!canGoNext()}
                 className="flex items-center gap-1 px-4 py-2 text-sm bg-accent text-white rounded-lg hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Next
+                {t("Next")}
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
