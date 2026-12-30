@@ -133,6 +133,20 @@ No build tools or programming knowledge required -- just download, install, and 
 
 **AI (optional):** Add an API key for [Anthropic](https://console.anthropic.com/), [OpenAI](https://platform.openai.com/), or [Google Gemini](https://aistudio.google.com/) in Settings. Then select which model to use for each provider.
 
+### Manual setup for custom-domain mail
+
+1. Choose **Add IMAP Account** and enter your full mailbox address and the password your provider uses for mail apps. Leave **Username** blank when it matches your email address.
+2. Enter the IMAP and SMTP hostnames, ports, and security settings supplied by your mail provider. A provider's server hostname can differ from the domain in your email address. Update any automatically filled values that differ from your provider's settings.
+3. On **Verify**, choose **Test Connection**. Once both connections pass, choose **Add Account**.
+
+For a worked example, create a mail app password in **Mail apps** at [Free Custom Domain Email](https://freecustomdomain.email/). Enter it in **Password** and leave **Use same password as IMAP** selected for SMTP.
+
+| Velo setting | IMAP | SMTP |
+| --- | --- | --- |
+| Server | `mail.freecustomdomain.email` | `mail.freecustomdomain.email` |
+| Port | `993` | `465` |
+| Security | SSL/TLS | SSL/TLS |
+
 ### Building from source
 
 For developers who want to build Velo themselves or contribute:
